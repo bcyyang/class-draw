@@ -979,13 +979,13 @@ def build_semester_gradebook_csv(slot_obj: dict, include_today_preview: bool = F
 # 3. Session State 初始化與網址模式偵測
 # ==========================================
 qp_mode = st.query_params.get("mode", "")
-qp_auth = st.query_params.get("auth", "")
 qp_tab = st.query_params.get("tab", "")
+qp_local_unlocked = st.query_params.get("device_ok", "")
 
 if "view_mode" not in st.session_state:
     st.session_state.view_mode = "admin" if qp_mode == "admin" else "student"
 if "admin_unlocked" not in st.session_state:
-    st.session_state.admin_unlocked = False
+    st.session_state.admin_unlocked = (qp_mode == "admin" and qp_local_unlocked == "1")
 if "admin_tab" not in st.session_state:
     st.session_state.admin_tab = "seating" if qp_tab == "seating" else "draw"
 if "draw_mode" not in st.session_state:
@@ -1363,7 +1363,7 @@ with nav_col2:
     ):
         st.session_state.view_mode = "student"
         st.query_params.pop("mode", None)
-        st.query_params.pop("auth", None)
+        st.query_params.pop("device_ok", None)
         st.query_params.pop("tab", None)
         st.rerun()
 with nav_col3:
@@ -1375,7 +1375,7 @@ with nav_col3:
         st.session_state.view_mode = "admin"
         st.query_params["mode"] = "admin"
         if st.session_state.admin_unlocked:
-            st.query_params["auth"] = "1"
+            st.query_params["device_ok"] = "1"
             st.query_params["tab"] = st.session_state.admin_tab
         st.rerun()
 
@@ -1384,8 +1384,27 @@ with nav_col3:
 # ==========================================
 if st.session_state.view_mode == "admin":
 
-    # --- PIN 碼安全鎖 ---
+    # --- PIN 碼安全鎖（支援同一台機器 localStorage 持久記住解鎖狀態） ---
     if not st.session_state.admin_unlocked:
+        components.html(
+            """
+            <script>
+            (function() {
+                try {
+                    const win = window.parent;
+                    const savedAuth = win.localStorage.getItem("class_draw_admin_unlocked_v1");
+                    const url = new URL(win.location.href);
+                    if (savedAuth === "true" && url.searchParams.get("mode") === "admin" && url.searchParams.get("device_ok") !== "1") {
+                        url.searchParams.set("device_ok", "1");
+                        win.location.replace(url.toString());
+                    }
+                } catch (e) {}
+            })();
+            </script>
+            """,
+            height=0,
+            width=0,
+        )
         _, lock_col, _ = st.columns([1, 1.4, 1])
         with lock_col:
             pin_val = st.text_input("請輸入老師密碼", type="password", max_chars=12)
@@ -1394,12 +1413,26 @@ if st.session_state.view_mode == "admin":
                 if pin_val.strip() == current_pin:
                     st.session_state.admin_unlocked = True
                     st.query_params["mode"] = "admin"
-                    st.query_params["auth"] = "1"
+                    st.query_params["device_ok"] = "1"
                     st.query_params["tab"] = st.session_state.admin_tab
+                    st.session_state["write_local_unlock_flag"] = True
                     st.rerun()
                 else:
                     st.error("密碼錯誤，請重新輸入！")
         st.stop()
+
+    if st.session_state.pop("write_local_unlock_flag", False):
+        components.html(
+            """
+            <script>
+            try {
+                window.parent.localStorage.setItem("class_draw_admin_unlocked_v1", "true");
+            } catch (e) {}
+            </script>
+            """,
+            height=0,
+            width=0,
+        )
 
     # --- 頂部課程標題與開題控制列 ---
     top_c1, top_c2, top_c2_reset, top_c3, top_c4, top_c5, top_c6 = st.columns([2.5, 1.1, 1.1, 1.7, 1.7, 1.3, 1.1])
@@ -1496,8 +1529,22 @@ if st.session_state.view_mode == "admin":
                 if st.button("🔒 立即鎖定螢幕", use_container_width=True, key="lock_admin_now_btn"):
                     st.session_state.admin_unlocked = False
                     st.session_state["show_pin_settings"] = False
-                    st.query_params.pop("auth", None)
+                    st.session_state["clear_local_unlock_flag"] = True
+                    st.query_params.pop("device_ok", None)
                     st.rerun()
+
+    if st.session_state.pop("clear_local_unlock_flag", False):
+        components.html(
+            """
+            <script>
+            try {
+                window.parent.localStorage.removeItem("class_draw_admin_unlocked_v1");
+            } catch (e) {}
+            </script>
+            """,
+            height=0,
+            width=0,
+        )
 
     # --- 雙畫面工作區切換 + 三班名單一鍵切換列 ---
     tab_c1, tab_c2, tab_c3 = st.columns([2.1, 2.2, 5.7])
