@@ -1141,52 +1141,48 @@ def play_sound_effect(kind="rolling", enabled=True):
 
 
 def build_scores_csv(scores_dict, history_dict, sort_mode="seat", roster_dict=None, fallback_date_col="", date_header=None):
-    """產生單堂課即時成績 CSV 資料（保留完整班級名單順序，未發言得分者留空白，得分欄位名稱為當天日期）"""
+    """產生單堂課即時成績 CSV 資料（比照學期累計成績總表格式：欄位為班級/座號/姓名/日期，完整保留 01~最高座號所有空位行列，未得分者留空白）"""
     roster = roster_dict or {}
     col_date_title = (str(date_header).strip() if date_header else "") or datetime.now().strftime("%Y/%m/%d")
     has_live_scores = any(int(v) > 0 for v in scores_dict.values())
 
-    if roster:
-        all_seats = set(roster.keys()) | {s for s, v in scores_dict.items() if int(v) > 0}
-        if not has_live_scores and fallback_date_col:
-            all_seats |= {
-                s for s, info in roster.items()
-                if int(info.get("records", {}).get(fallback_date_col, 0)) > 0
-            }
-    else:
-        all_seats = {s for s, v in scores_dict.items() if int(v) > 0} | set(history_dict.keys())
+    all_seats = set(roster.keys()) | {s for s, v in scores_dict.items() if int(v) > 0}
+    if not has_live_scores and fallback_date_col:
+        all_seats |= {
+            s for s, info in roster.items()
+            if int(info.get("records", {}).get(fallback_date_col, 0)) > 0
+        }
+
+    numeric_seats = [int(s) for s in all_seats if str(s).isdigit()]
+    non_numeric_seats = sorted([s for s in all_seats if not str(s).isdigit()])
+    max_seat_num = max(numeric_seats) if numeric_seats else 64
+    ordered_seats = [f"{i:02d}" for i in range(1, max_seat_num + 1)] + non_numeric_seats
 
     items = []
-    for seat in all_seats:
+    for seat in ordered_seats:
         sc = int(scores_dict.get(seat, 0))
         info = roster.get(seat, {})
         if not has_live_scores and fallback_date_col:
             sc = int(info.get("records", {}).get(fallback_date_col, 0))
-        if not roster and sc <= 0:
-            continue
         cls_name = info.get("class_name", "")
         stu_name = info.get("name", "")
-        cnt = int(history_dict.get(seat, 0))
-        items.append((cls_name, seat, stu_name, sc, cnt))
+        items.append((cls_name, seat, stu_name, sc))
 
     if sort_mode == "score":
         items.sort(key=lambda x: (-x[3], int(x[1]) if x[1].isdigit() else 9999, x[1]))
-    else:
-        items.sort(key=lambda x: (int(x[1]) if x[1].isdigit() else 9999, x[1]))
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["座號", "班級", "姓名", col_date_title, "發言次數"])
+    writer.writerow(["班級", "座號", "姓名", col_date_title])
 
-    plain_lines = [f"座號\t班級\t姓名\t{col_date_title}\t發言次數"]
+    plain_lines = [f"班級\t座號\t姓名\t{col_date_title}"]
     has_any_scored = False
-    for cls_name, seat, stu_name, sc, cnt in items:
+    for cls_name, seat, stu_name, sc in items:
         score_cell = sc if sc > 0 else ""
-        cnt_cell = cnt if cnt > 0 else ""
-        writer.writerow([seat, cls_name, stu_name, score_cell, cnt_cell])
+        writer.writerow([cls_name, seat, stu_name, score_cell])
         if sc > 0:
             has_any_scored = True
-            plain_lines.append(f"{seat}\t{cls_name}\t{stu_name}\t{sc}分\t({cnt}次)")
+            plain_lines.append(f"{cls_name}\t{seat}\t{stu_name}\t{sc}分")
 
     if not has_any_scored:
         plain_lines.append("（今日目前尚無任何得分紀錄）")
