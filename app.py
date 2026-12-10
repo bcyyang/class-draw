@@ -500,7 +500,8 @@ components.html(
                         cur = cur.parentElement;
                     }}
                     if (!studentLabel) studentLabel = '同學';
-                    const step = txt.includes('➕') ? 1 : -1;
+                    const pts = Number(win.__seatingStepPoints) || 1;
+                    const step = txt.includes('➕') ? pts : -pts;
                     return {{ studentLabel, step }};
                 }};
 
@@ -1022,6 +1023,8 @@ if "student_url_input" not in st.session_state:
     st.session_state.student_url_input = state.get("student_share_url", "https://class-draw-zxzusy7bhdm3mshdzj5yxf.streamlit.app/")
 if "seating_undo_stack" not in st.session_state:
     st.session_state.seating_undo_stack = []
+if "seating_step_points" not in st.session_state:
+    st.session_state.seating_step_points = 1
 if "uploader_reset_ids" not in st.session_state:
     st.session_state.uploader_reset_ids = {"slot_1": 0, "slot_2": 0, "slot_3": 0}
 if "settle_date_label" not in st.session_state:
@@ -1639,16 +1642,26 @@ if st.session_state.view_mode == "admin":
         cur_slot_key = state.get("active_slot", "slot_1")
         date_cols = slot_obj.get("date_columns", [])
 
-        # 1. 上方精簡操作列（僅保留點擊說明與復原上一筆）+ 收合式管理面板
+        # 1. 上方精簡操作列（含每次加減分幅度選擇 + 復原上一筆）+ 收合式管理面板
         with st.container(border=True):
-            ctrl_c1, ctrl_c2 = st.columns([7.8, 2.2])
+            ctrl_c1, ctrl_c_step, ctrl_c2 = st.columns([4.6, 3.2, 2.2])
+            with ctrl_c_step:
+                step_pts = st.number_input(
+                    "每次點擊加減分（X 分）",
+                    min_value=1,
+                    max_value=50,
+                    step=1,
+                    key="seating_step_points",
+                    help="設定座次表每按一次 ➕ 或 ➖ 要增加或扣除幾分（預設 1 分）",
+                )
             with ctrl_c1:
                 st.markdown(
-                    '<div style="padding-top:6px; font-size:0.94rem; font-weight:700; color:#1e293b;">'
-                    '👆 點擊座位下方 <span style="color:#4f46e5;">➕ 加 1 分</span> / <span style="color:#64748b;">➖ 減 1 分</span></div>',
+                    f'<div style="padding-top:28px; font-size:0.94rem; font-weight:700; color:#1e293b;">'
+                    f'👆 點擊座位下方 <span style="color:#4f46e5;">➕ 加 {int(step_pts)} 分</span> / <span style="color:#64748b;">➖ 減 {int(step_pts)} 分</span></div>',
                     unsafe_allow_html=True,
                 )
             with ctrl_c2:
+                st.markdown('<div style="height:26px;"></div>', unsafe_allow_html=True)
                 undo_len = len(st.session_state.seating_undo_stack)
                 st.button(
                     f"↩️ 復原 ({undo_len})" if undo_len > 0 else "↩️ 復原上一筆",
@@ -1657,6 +1670,12 @@ if st.session_state.view_mode == "admin":
                     key="seating_undo_btn",
                     on_click=undo_last_seating_click,
                 )
+
+            components.html(
+                f"<script>try {{ window.parent.__seatingStepPoints = {int(step_pts)}; }} catch (e) {{}}</script>",
+                height=0,
+                width=0,
+            )
 
             # 展開區：管理三個班級的 CSV 名單 + 結算今日寫入總表 + 下載成績總表
             with st.expander("📂 管理三個班級的 CSV 名單、結算今日成績與下載總表", expanded=False):
@@ -1845,6 +1864,7 @@ if st.session_state.view_mode == "admin":
         def live_seating_grid():
             sync_state_from_disk_if_newer(state)
             cur_roster = get_active_roster(state)
+            step_val = int(st.session_state.get("seating_step_points", 1))
 
             toast_msg = st.session_state.pop("seating_toast_msg", None)
             if toast_msg:
@@ -1936,7 +1956,7 @@ if st.session_state.view_mode == "admin":
                                     use_container_width=True,
                                     type="secondary",
                                 ):
-                                    adjust_seat_score(seat_str, 1, True)
+                                    adjust_seat_score(seat_str, step_val, True)
                                     st.rerun(scope="fragment")
                             with b_sub:
                                 if st.button(
@@ -1945,7 +1965,7 @@ if st.session_state.view_mode == "admin":
                                     use_container_width=True,
                                     disabled=(cur_score == 0),
                                 ):
-                                    adjust_seat_score(seat_str, -1, True)
+                                    adjust_seat_score(seat_str, -step_val, True)
                                     st.rerun(scope="fragment")
                         else:
                             card_cls = "seat-card-box has-score" if cur_score > 0 else "seat-card-empty"
@@ -1974,7 +1994,7 @@ if st.session_state.view_mode == "admin":
                                     key=f"seat_empty_add_{seat_str}",
                                     use_container_width=True,
                                 ):
-                                    adjust_seat_score(seat_str, 1, True)
+                                    adjust_seat_score(seat_str, step_val, True)
                                     st.rerun(scope="fragment")
                             with b_sub:
                                 if st.button(
@@ -1983,7 +2003,7 @@ if st.session_state.view_mode == "admin":
                                     use_container_width=True,
                                     disabled=(cur_score == 0),
                                 ):
-                                    adjust_seat_score(seat_str, -1, True)
+                                    adjust_seat_score(seat_str, -step_val, True)
                                     st.rerun(scope="fragment")
 
         live_seating_grid()
