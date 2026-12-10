@@ -2651,4 +2651,3 @@ else:
                             st.rerun()
 
         live_student_panel()
-```[cite: 8]
