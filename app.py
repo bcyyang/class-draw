@@ -2011,11 +2011,6 @@ if st.session_state.view_mode == "admin":
                 key="seating_step_points",
                 help="設定座次表每按一次 ➕ 或 ➖ 要增加或扣除幾分（預設 1 分）",
             )
-            st.markdown(
-                f'<div style="font-size:0.88rem; font-weight:700; color:#1e293b; margin-top:-6px;">'
-                f'👆 點擊座位下方 <span style="color:#4f46e5;">➕ 加 {int(step_pts)} 分</span> / <span style="color:#64748b;">➖ 減 {int(step_pts)} 分</span></div>',
-                unsafe_allow_html=True,
-            )
 
         components.html(
             f"<script>try {{ window.parent.__seatingStepPoints = {int(step_pts)}; }} catch (e) {{}}</script>",
