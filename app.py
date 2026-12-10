@@ -1140,11 +1140,21 @@ def play_sound_effect(kind="rolling", enabled=True):
     components.html(js_code, height=0, width=0)
 
 
-def build_scores_csv(scores_dict, history_dict, sort_mode="seat", roster_dict=None, fallback_date_col=""):
-    """產生單堂課即時成績 CSV 資料（若今日分數已歸零但該日期剛結算過，自動從該日期欄位帶出分數）"""
+def build_scores_csv(scores_dict, history_dict, sort_mode="seat", roster_dict=None, fallback_date_col="", date_header=None):
+    """產生單堂課即時成績 CSV 資料（保留完整班級名單順序，未發言得分者留空白，得分欄位名稱為當天日期）"""
     roster = roster_dict or {}
-    all_seats = set(scores_dict.keys()) | set(history_dict.keys()) | set(roster.keys())
+    col_date_title = (str(date_header).strip() if date_header else "") or datetime.now().strftime("%Y/%m/%d")
     has_live_scores = any(int(v) > 0 for v in scores_dict.values())
+
+    if roster:
+        all_seats = set(roster.keys()) | {s for s, v in scores_dict.items() if int(v) > 0}
+        if not has_live_scores and fallback_date_col:
+            all_seats |= {
+                s for s, info in roster.items()
+                if int(info.get("records", {}).get(fallback_date_col, 0)) > 0
+            }
+    else:
+        all_seats = {s for s, v in scores_dict.items() if int(v) > 0} | set(history_dict.keys())
 
     items = []
     for seat in all_seats:
@@ -1152,7 +1162,7 @@ def build_scores_csv(scores_dict, history_dict, sort_mode="seat", roster_dict=No
         info = roster.get(seat, {})
         if not has_live_scores and fallback_date_col:
             sc = int(info.get("records", {}).get(fallback_date_col, 0))
-        if sc <= 0:
+        if not roster and sc <= 0:
             continue
         cls_name = info.get("class_name", "")
         stu_name = info.get("name", "")
@@ -1166,14 +1176,19 @@ def build_scores_csv(scores_dict, history_dict, sort_mode="seat", roster_dict=No
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["座號", "班級", "姓名", "今日得分", "發言次數"])
+    writer.writerow(["座號", "班級", "姓名", col_date_title, "發言次數"])
 
-    plain_lines = ["座號\t班級\t姓名\t今日得分\t發言次數"]
+    plain_lines = [f"座號\t班級\t姓名\t{col_date_title}\t發言次數"]
+    has_any_scored = False
     for cls_name, seat, stu_name, sc, cnt in items:
-        writer.writerow([seat, cls_name, stu_name, sc, cnt])
-        plain_lines.append(f"{seat}\t{cls_name}\t{stu_name}\t{sc}分\t({cnt}次)")
+        score_cell = sc if sc > 0 else ""
+        cnt_cell = cnt if cnt > 0 else ""
+        writer.writerow([seat, cls_name, stu_name, score_cell, cnt_cell])
+        if sc > 0:
+            has_any_scored = True
+            plain_lines.append(f"{seat}\t{cls_name}\t{stu_name}\t{sc}分\t({cnt}次)")
 
-    if not items:
+    if not has_any_scored:
         plain_lines.append("（今日目前尚無任何得分紀錄）")
 
     csv_bytes = output.getvalue().encode("utf-8-sig")
@@ -1830,6 +1845,7 @@ if st.session_state.view_mode == "admin":
                         sort_mode="seat",
                         roster_dict=roster,
                         fallback_date_col=clean_settle_date,
+                        date_header=clean_settle_date,
                     )
                     st.download_button(
                         label="📥 僅下載今日得分明細",
@@ -2348,11 +2364,13 @@ if st.session_state.view_mode == "admin":
                         unsafe_allow_html=True,
                     )
 
+                    today_col_header = st.session_state.get("settle_date_label", "").strip() or datetime.now().strftime("%Y/%m/%d")
                     csv_bytes, plain_summary = build_scores_csv(
                         state["scores"],
                         state["picked_history"],
                         sort_mode=st.session_state.scoreboard_sort,
                         roster_dict=get_active_roster(state),
+                        date_header=today_col_header,
                     )
                     today_str = datetime.now().strftime("%Y%m%d")
                     safe_title = "".join(c for c in state["course_title"] if c.isalnum() or c in ("_", "-")) or "課堂成績"
