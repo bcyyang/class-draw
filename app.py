@@ -2088,6 +2088,37 @@ if st.session_state.view_mode == "admin":
         with pod_mid:
             st.markdown('<div class="podium-banner" style="margin:6px auto 0 auto; max-width:100%;">講    台</div>', unsafe_allow_html=True)
         with pod_right:
+            st.markdown(
+                """
+                <style>
+                div[data-testid="stNumberInput"] {
+                    max-width: 240px;
+                }
+                div[data-testid="stNumberInput"] > div {
+                    display: flex !important;
+                    align-items: stretch !important;
+                }
+                div[data-testid="stNumberInput"] input {
+                    text-align: center !important;
+                    font-weight: 800 !important;
+                    font-size: 1.05rem !important;
+                    width: 64px !important;
+                    flex: 0 0 64px !important;
+                    padding-left: 4px !important;
+                    padding-right: 4px !important;
+                }
+                div[data-testid="stNumberInput"] button[data-testid="stNumberInputStepDown"],
+                div[data-testid="stNumberInput"] button[data-testid="stNumberInputStepUp"] {
+                    flex: 1 1 68px !important;
+                    min-width: 68px !important;
+                    height: 44px !important;
+                    font-size: 1.25rem !important;
+                    font-weight: 900 !important;
+                }
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
             step_pts = st.number_input(
                 "每次點擊加減分（X 分）",
                 min_value=1,
