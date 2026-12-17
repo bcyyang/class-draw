@@ -1025,6 +1025,10 @@ if "seating_undo_stack" not in st.session_state:
     st.session_state.seating_undo_stack = []
 if "seating_step_points" not in st.session_state:
     st.session_state.seating_step_points = 1
+if "seating_draft_scores" not in st.session_state:
+    st.session_state.seating_draft_scores = {str(k): int(v) for k, v in state.get("scores", {}).items()}
+if "seating_scores_dirty" not in st.session_state:
+    st.session_state.seating_scores_dirty = False
 if "uploader_reset_ids" not in st.session_state:
     st.session_state.uploader_reset_ids = {"slot_1": 0, "slot_2": 0, "slot_3": 0}
 if "settle_date_label" not in st.session_state:
@@ -1072,6 +1076,8 @@ def reset_entire_classroom():
         save_persisted_state(state)
     st.session_state.confirm_new_class = False
     st.session_state.seating_undo_stack = []
+    st.session_state.seating_draft_scores = {}
+    st.session_state.seating_scores_dirty = False
     st.session_state["new_class_toast"] = True
 
 
@@ -1211,14 +1217,38 @@ def generate_sample_roster_csv() -> bytes:
     return buf.getvalue().encode("utf-8-sig")
 
 
-def adjust_seat_score(seat: str, delta: int, record_undo: bool = True):
-    """點擊座次表時直接加減該生今日暫存分數，並記錄約 5 秒的方框深色提示"""
+
+def sync_draft_scores_from_state():
+    """將共用狀態的今日分數同步至座次表草稿，並清除未存變更旗標"""
+    st.session_state.seating_draft_scores = {str(k): int(v) for k, v in state.get("scores", {}).items()}
+    st.session_state.seating_scores_dirty = False
+
+
+def save_seating_draft_scores():
+    """老師按下儲存按鈕後，才將座次表草稿分數正式寫入共用狀態與硬碟，供學生端/記分板更新"""
+    draft = {str(k): max(0, int(v)) for k, v in st.session_state.get("seating_draft_scores", {}).items() if int(v) > 0}
     with state["lock"]:
-        old_val = int(state["scores"].get(seat, 0))
-        new_val = max(0, old_val + delta)
-        actual_delta = new_val - old_val
-        state["scores"][seat] = new_val
+        # 保留原本有紀錄但草稿為 0 的座號（設為 0），並納入草稿中有分數的座號
+        updated_scores = {}
+        all_keys = set(state.get("scores", {}).keys()) | set(draft.keys())
+        for k in all_keys:
+            updated_scores[k] = int(draft.get(k, 0))
+        state["scores"] = updated_scores
         save_persisted_state(state)
+    st.session_state.seating_draft_scores = dict(state["scores"])
+    st.session_state.seating_scores_dirty = False
+    st.session_state["seating_toast_msg"] = "💾 已儲存並更新分數！"
+
+
+def adjust_seat_score(seat: str, delta: int, record_undo: bool = True):
+    """點擊座次表時先更新草稿分數（不立即寫入外部/學生端），等老師按儲存才正式更新"""
+    draft = st.session_state.setdefault("seating_draft_scores", {str(k): int(v) for k, v in state.get("scores", {}).items()})
+    old_val = int(draft.get(seat, 0))
+    new_val = max(0, old_val + delta)
+    actual_delta = new_val - old_val
+    draft[seat] = new_val
+    if actual_delta != 0:
+        st.session_state.seating_scores_dirty = True
 
     if record_undo:
         st.session_state["seating_recent_highlight"] = {
@@ -1290,7 +1320,8 @@ def undo_last_seating_click():
     seat, last_delta = st.session_state.seating_undo_stack.pop()
     adjust_seat_score(seat, -last_delta, record_undo=False)
     stu_name = get_active_roster(state).get(seat, {}).get("name", "")
-    st.session_state["seating_toast_msg"] = f"↩️ 已復原 {seat}號 {stu_name} 的上一筆變動（今日 {state['scores'].get(seat, 0)} 分）"
+    cur_draft_sc = st.session_state.get("seating_draft_scores", {}).get(seat, 0)
+    st.session_state["seating_toast_msg"] = f"↩️ 已復原 {seat}號 {stu_name} 的上一筆變動（草稿 {cur_draft_sc} 分，按儲存後生效）"
 
 
 def render_spotlight_html(winners, rolling=False, total_pool=0, round_points=1, awarded_list=None):
@@ -1648,6 +1679,8 @@ if st.session_state.view_mode == "admin":
     # 分頁 B：🗺️ 全班座次表互動記分 + 學期累計總表結算
     # ========================================================
     if st.session_state.admin_tab == "seating":
+        if not st.session_state.get("seating_scores_dirty", False):
+            st.session_state.seating_draft_scores = {str(k): int(v) for k, v in state.get("scores", {}).items()}
         slot_obj = get_active_slot_obj(state)
         roster = slot_obj["students"]
         cur_slot_key = state.get("active_slot", "slot_1")
@@ -1838,12 +1871,44 @@ if st.session_state.view_mode == "admin":
                     recent_str = "、".join(date_cols[-6:])
                     more_str = f" 等共 {len(date_cols)} 次" if len(date_cols) > 6 else ""
 
-        # 2. 渲染 8 列 × 8 欄座次表（採用局部刷新與低頻輪詢，大幅消除手機/平板連續點擊加減分的 Lag）
-        @st.fragment(run_every=20)
+        # 2. 渲染 8 列 × 8 欄座次表（改為老師按「儲存」才更新正式分數，且不定時自動重整避免輸入時畫面變淡）
+        @st.fragment
         def live_seating_grid():
-            sync_state_from_disk_if_newer(state)
             cur_roster = get_active_roster(state)
             step_val = int(st.session_state.get("seating_step_points", 1))
+            draft_scores = st.session_state.setdefault(
+                "seating_draft_scores",
+                {str(k): int(v) for k, v in state.get("scores", {}).items()},
+            )
+            is_dirty = bool(st.session_state.get("seating_scores_dirty", False))
+
+            save_bar_1, save_bar_2, save_bar_3 = st.columns([5.6, 2.4, 2.0], gap="small")
+            with save_bar_1:
+                if is_dirty:
+                    st.warning("📝 您已調整座次表分數（目前僅在畫面草稿），請按右側「儲存並更新」後才會正式更新與同步。")
+                else:
+                    st.info("💾 目前座次表分數已與系統同步（調整分數後請按「儲存並更新」）。")
+            with save_bar_2:
+                if st.button(
+                    "💾 儲存並更新",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=not is_dirty,
+                    key="seating_save_scores_btn",
+                ):
+                    save_seating_draft_scores()
+                    st.rerun()
+            with save_bar_3:
+                if st.button(
+                    "↩️ 放棄未存變更",
+                    use_container_width=True,
+                    disabled=not is_dirty,
+                    key="seating_discard_draft_btn",
+                ):
+                    sync_draft_scores_from_state()
+                    st.session_state.seating_undo_stack = []
+                    st.session_state["seating_toast_msg"] = "已放棄未儲存的分數變更"
+                    st.rerun(scope="fragment")
 
             toast_msg = st.session_state.pop("seating_toast_msg", None)
             if toast_msg:
@@ -1907,7 +1972,7 @@ if st.session_state.view_mode == "admin":
                     seat_int = row_idx * 8 + col_idx + 1
                     seat_str = f"{seat_int:02d}"
                     stu_info = cur_roster.get(seat_str)
-                    cur_score = int(state["scores"].get(seat_str, 0))
+                    cur_score = int(draft_scores.get(seat_str, 0))
 
                     with row_cols[target_col_idx]:
                         is_recent_hit = (seat_str == highlight_seat)
