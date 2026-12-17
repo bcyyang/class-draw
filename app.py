@@ -505,6 +505,41 @@ components.html(
                     return {{ studentLabel, step }};
                 }};
 
+                const findSeatCardForBtn = (btn) => {{
+                    let cur = btn.parentElement;
+                    for (let i = 0; i < 10 && cur; i++) {{
+                        const card = cur.querySelector('.seat-card-box, .seat-card-empty');
+                        if (card) return card;
+                        cur = cur.parentElement;
+                    }}
+                    return null;
+                }};
+
+                const applyOptimisticSeatUpdate = (btn, step) => {{
+                    try {{
+                        const card = findSeatCardForBtn(btn);
+                        if (!card) return;
+                        card.classList.add('recent-hit');
+                        // 立即更新卡片上的「今日 X 分」數字
+                        const spans = card.querySelectorAll('span');
+                        let updated = false;
+                        spans.forEach((sp) => {{
+                            const m = (sp.textContent || '').match(/今日\s*(\d+)\s*分/);
+                            if (m) {{
+                                const nextVal = Math.max(0, parseInt(m[1], 10) + step);
+                                sp.textContent = `今日 ${{nextVal}} 分`;
+                                sp.style.background = '#b45309';
+                                updated = true;
+                            }}
+                        }});
+                        if (updated && step > 0) {{
+                            card.classList.add('has-score');
+                            card.classList.remove('seat-card-empty');
+                            card.classList.add('seat-card-box');
+                        }}
+                    }} catch (e) {{}}
+                }};
+
                 const triggerLiveComboBubble = (btn, info) => {{
                     if (comboStudent === info.studentLabel && comboPill.classList.contains('visible')) {{
                         comboCount += info.step;
@@ -544,6 +579,7 @@ components.html(
                         if (!btn || btn.disabled) return;
                         const info = inspectSeatingBtn(btn);
                         if (info) {{
+                            applyOptimisticSeatUpdate(btn, info.step);
                             triggerLiveComboBubble(btn, info);
                         }}
                     }}, true);
@@ -1237,7 +1273,7 @@ def save_seating_draft_scores():
         save_persisted_state(state)
     st.session_state.seating_draft_scores = dict(state["scores"])
     st.session_state.seating_scores_dirty = False
-    st.session_state["seating_toast_msg"] = "💾 已儲存並更新分數！"
+    st.session_state["seating_toast_msg"] = "💾 已自動儲存並同步最新分數！"
 
 
 def adjust_seat_score(seat: str, delta: int, record_undo: bool = True):
@@ -1321,7 +1357,7 @@ def undo_last_seating_click():
     adjust_seat_score(seat, -last_delta, record_undo=False)
     stu_name = get_active_roster(state).get(seat, {}).get("name", "")
     cur_draft_sc = st.session_state.get("seating_draft_scores", {}).get(seat, 0)
-    st.session_state["seating_toast_msg"] = f"↩️ 已復原 {seat}號 {stu_name} 的上一筆變動（草稿 {cur_draft_sc} 分，按儲存後生效）"
+    st.session_state["seating_toast_msg"] = f"↩️ 已復原 {seat}號 {stu_name} 的上一筆變動（目前 {cur_draft_sc} 分，將於 1 分鐘內自動儲存）"
 
 
 def render_spotlight_html(winners, rolling=False, total_pool=0, round_points=1, awarded_list=None):
@@ -1871,8 +1907,8 @@ if st.session_state.view_mode == "admin":
                     recent_str = "、".join(date_cols[-6:])
                     more_str = f" 等共 {len(date_cols)} 次" if len(date_cols) > 6 else ""
 
-        # 2. 渲染 8 列 × 8 欄座次表（改為老師按「儲存」才更新正式分數，且不定時自動重整避免輸入時畫面變淡）
-        @st.fragment
+        # 2. 渲染 8 列 × 8 欄座次表（每 60 秒自動儲存並同步分數，取消手動儲存按鈕）
+        @st.fragment(run_every=60)
         def live_seating_grid():
             cur_roster = get_active_roster(state)
             step_val = int(st.session_state.get("seating_step_points", 1))
@@ -1880,35 +1916,19 @@ if st.session_state.view_mode == "admin":
                 "seating_draft_scores",
                 {str(k): int(v) for k, v in state.get("scores", {}).items()},
             )
-            is_dirty = bool(st.session_state.get("seating_scores_dirty", False))
+            # 每 60 秒自動檢查並儲存草稿至伺服器（若有任何未儲存的加減分變動）
+            if st.session_state.get("seating_scores_dirty", False):
+                save_seating_draft_scores()
+                st.session_state["seating_last_autosave_str"] = datetime.now().strftime("%H:%M:%S")
+            else:
+                # 若無未儲存變更，則同步最新共用狀態分數
+                sync_state_from_disk_if_newer(state)
+                st.session_state.seating_draft_scores = {str(k): int(v) for k, v in state.get("scores", {}).items()}
+                draft_scores = st.session_state.seating_draft_scores
 
-            save_bar_1, save_bar_2, save_bar_3 = st.columns([5.6, 2.4, 2.0], gap="small")
-            with save_bar_1:
-                if is_dirty:
-                    st.warning("📝 您已調整座次表分數（目前僅在畫面草稿），請按右側「儲存並更新」後才會正式更新與同步。")
-                else:
-                    st.info("💾 目前座次表分數已與系統同步（調整分數後請按「儲存並更新」）。")
-            with save_bar_2:
-                if st.button(
-                    "💾 儲存並更新",
-                    type="primary",
-                    use_container_width=True,
-                    disabled=not is_dirty,
-                    key="seating_save_scores_btn",
-                ):
-                    save_seating_draft_scores()
-                    st.rerun()
-            with save_bar_3:
-                if st.button(
-                    "↩️ 放棄未存變更",
-                    use_container_width=True,
-                    disabled=not is_dirty,
-                    key="seating_discard_draft_btn",
-                ):
-                    sync_draft_scores_from_state()
-                    st.session_state.seating_undo_stack = []
-                    st.session_state["seating_toast_msg"] = "已放棄未儲存的分數變更"
-                    st.rerun(scope="fragment")
+            last_saved_str = st.session_state.get("seating_last_autosave_str", "")
+            status_suffix = f"（上次自動儲存：{last_saved_str}）" if last_saved_str else ""
+            st.caption(f"🔄 **自動儲存已啟用**：每 1 分鐘自動儲存並同步分數{status_suffix}")
 
             toast_msg = st.session_state.pop("seating_toast_msg", None)
             if toast_msg:
