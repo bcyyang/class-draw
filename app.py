@@ -6,7 +6,12 @@ import time
 import random
 import base64
 import threading
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
+
+TW_TZ = timezone(timedelta(hours=8))
+
+def now_tw():
+    return datetime.now(TW_TZ)
 from PIL import Image, ImageDraw
 import streamlit as st
 import streamlit.components.v1 as components
@@ -819,7 +824,7 @@ def save_state_to_gsheet(payload: dict, sync_rosters: bool = False):
     try:
         with _GSHEET_WRITE_LOCK:
             sh = client.open_by_key(sheet_id)
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            now_str = now_tw().strftime("%Y-%m-%d %H:%M:%S")
 
         ws_live = _ensure_worksheet(sh, "live_state", ["key", "chunk_idx", "chunk_total", "json_chunk", "updated_at"])
         live_payload = {k: payload.get(k) for k in (
@@ -884,7 +889,7 @@ def load_state_from_gsheet():
 
         if not merged:
             return None, "工作表尚無資料"
-        merged["_gsheet_last_sync"] = latest_ts or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        merged["_gsheet_last_sync"] = latest_ts or now_tw().strftime("%Y-%m-%d %H:%M:%S")
         return merged, ""
     except Exception as e:
         return None, f"讀取 Google Sheets 失敗：{e}"
@@ -1087,7 +1092,7 @@ def sync_state_from_disk_if_newer(state_obj):
                 for k, v in gs_data.items():
                     if k != "_gsheet_last_sync":
                         state_obj[k] = v
-                state_obj["_gsheet_last_sync"] = gs_data.get("_gsheet_last_sync", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                state_obj["_gsheet_last_sync"] = gs_data.get("_gsheet_last_sync", now_tw().strftime("%Y-%m-%d %H:%M:%S"))
                 state_obj["_gsheet_status"] = "ok"
         elif gs_err:
             state_obj["_gsheet_status"] = gs_err
@@ -1218,7 +1223,7 @@ def settle_today_scores_to_roster(date_label: str, reset_today: bool = False):
     """將今日暫存分數寫入目前使用中班級的累計總表指定日期欄位"""
     clean_date = str(date_label or "").strip()
     if not clean_date:
-        clean_date = datetime.now().strftime("%Y/%m/%d")
+        clean_date = now_tw().strftime("%Y/%m/%d")
 
     with state["lock"]:
         state["_sync_rosters_next"] = True
@@ -1270,7 +1275,7 @@ def build_semester_gradebook_csv(slot_obj: dict, include_today_preview: bool = F
     today_map = today_scores or {}
 
     has_today = include_today_preview and any(int(v) > 0 for v in today_map.values())
-    preview_col_name = f"今日暫存({datetime.now().strftime('%m/%d')})"
+    preview_col_name = f"今日暫存({now_tw().strftime('%m/%d')})"
 
     header = ["班級", "座號", "姓名", "學期總加分"] + date_cols
     if has_today:
@@ -1369,7 +1374,7 @@ if "seating_scores_dirty" not in st.session_state:
 if "uploader_reset_ids" not in st.session_state:
     st.session_state.uploader_reset_ids = {"slot_1": 0, "slot_2": 0, "slot_3": 0}
 if "settle_date_label" not in st.session_state:
-    st.session_state.settle_date_label = datetime.now().strftime("%Y/%m/%d")
+    st.session_state.settle_date_label = now_tw().strftime("%Y/%m/%d")
 
 
 # ==========================================
@@ -1489,7 +1494,7 @@ def play_sound_effect(kind="rolling", enabled=True):
 def build_scores_csv(scores_dict, history_dict, sort_mode="seat", roster_dict=None, fallback_date_col="", date_header=None):
     """產生單堂課即時成績 CSV 資料（比照學期累計成績總表格式：欄位為班級/座號/姓名/日期，完整保留 01~最高座號所有空位行列，未得分者留空白）"""
     roster = roster_dict or {}
-    col_date_title = (str(date_header).strip() if date_header else "") or datetime.now().strftime("%Y/%m/%d")
+    col_date_title = (str(date_header).strip() if date_header else "") or now_tw().strftime("%Y/%m/%d")
     has_live_scores = any(int(v) > 0 for v in scores_dict.values())
 
     all_seats = set(roster.keys()) | {s for s, v in scores_dict.items() if int(v) > 0}
@@ -2130,7 +2135,7 @@ if st.session_state.view_mode == "admin":
                         include_today_preview=False,
                         today_scores=state["scores"],
                     )
-                    today_str = datetime.now().strftime("%Y%m%d")
+                    today_str = now_tw().strftime("%Y%m%d")
                     slot_short_name = get_slot_display_title(state, cur_slot_key).split("（")[0].replace("：", "_")
                     st.download_button(
                         label="📊 下載學期累計總表 (.csv)",
@@ -2141,7 +2146,7 @@ if st.session_state.view_mode == "admin":
                         key="seating_download_semester_csv_btn",
                     )
                 with settle_c4:
-                    clean_settle_date = st.session_state.settle_date_label.strip() or datetime.now().strftime("%Y/%m/%d")
+                    clean_settle_date = st.session_state.settle_date_label.strip() or now_tw().strftime("%Y/%m/%d")
                     today_csv_bytes, _ = build_scores_csv(
                         state["scores"],
                         state["picked_history"],
@@ -2190,7 +2195,7 @@ if st.session_state.view_mode == "admin":
             # 每 60 秒自動檢查並儲存草稿至伺服器（若有任何未儲存的加減分變動）
             if st.session_state.get("seating_scores_dirty", False):
                 save_seating_draft_scores()
-                st.session_state["seating_last_autosave_str"] = datetime.now().strftime("%H:%M:%S")
+                st.session_state["seating_last_autosave_str"] = now_tw().strftime("%H:%M:%S")
             else:
                 # 若無未儲存變更，僅同步本地磁碟快取（避免每次 fragment 重繪卡住）
                 if os.path.exists(DATA_FILE):
@@ -2762,7 +2767,7 @@ if st.session_state.view_mode == "admin":
                         unsafe_allow_html=True,
                     )
 
-                    today_col_header = st.session_state.get("settle_date_label", "").strip() or datetime.now().strftime("%Y/%m/%d")
+                    today_col_header = st.session_state.get("settle_date_label", "").strip() or now_tw().strftime("%Y/%m/%d")
                     csv_bytes, plain_summary = build_scores_csv(
                         state["scores"],
                         state["picked_history"],
@@ -2770,7 +2775,7 @@ if st.session_state.view_mode == "admin":
                         roster_dict=get_active_roster(state),
                         date_header=today_col_header,
                     )
-                    today_str = datetime.now().strftime("%Y%m%d")
+                    today_str = now_tw().strftime("%Y%m%d")
                     safe_title = "".join(c for c in state["course_title"] if c.isalnum() or c in ("_", "-")) or "課堂成績"
                     st.download_button(
                         label="📥 下載今日得分明細 (.csv)",
