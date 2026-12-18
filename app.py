@@ -579,20 +579,67 @@ components.html(
                     }}, 1800);
                 }};
 
-              const attachComboToDoc = (targetDoc) => {{
-                    if (!targetDoc || targetDoc.__seatingComboAttachedV3) return;
-                    targetDoc.__seatingComboAttachedV3 = true;
+const attachComboToDoc = (targetDoc) => {{
+                    if (!targetDoc || targetDoc.__seatingComboAttachedV4) return;
+                    targetDoc.__seatingComboAttachedV4 = true;
 
                     const SCROLL_THRESHOLD_PX = 10;
-                    const activeTouches = new Map();
-                    const blockedButtons = new WeakSet();
+                    let touchStart = null;
+                    let touchMoved = false;
+                    let suppressNextClickUntil = 0;
 
-                    const isSeatingAdjustBtn = (btn) => {{
-                        if (!btn) return false;
+                    const isAdjustBtn = (btn) => {{
+                        if (!btn || btn.disabled) return false;
                         const txt = (btn.innerText || btn.textContent || '').trim();
                         return txt.includes('➕') || txt.includes('➖');
                     }};
 
+                    // 1. 滑動追蹤：只在手指按住時輕量記錄起點與位移，不阻擋原本的即時泡泡
+                    targetDoc.addEventListener('pointerdown', (e) => {{
+                        if (e.isPrimary === false) return;
+                        const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+                        if (!isAdjustBtn(btn)) return;
+
+                        if (e.pointerType === 'touch') {{
+                            touchStart = {{ x: e.clientX, y: e.clientY }};
+                            touchMoved = false;
+                        }}
+
+                        const info = inspectSeatingBtn(btn);
+                        if (info) {{
+                            applyOptimisticSeatUpdate(btn, info.step);
+                            triggerLiveComboBubble(btn, info);
+                        }}
+                    }}, true);
+
+                    targetDoc.addEventListener('pointermove', (e) => {{
+                        if (!touchStart || e.pointerType !== 'touch') return;
+                        if (Math.hypot(e.clientX - touchStart.x, e.clientY - touchStart.y) > SCROLL_THRESHOLD_PX) {{
+                            touchMoved = true;
+                        }}
+                    }}, true);
+
+                    const markTouchEnd = (cancelled) => {{
+                        if (!touchStart) return;
+                        if (cancelled || touchMoved) {{
+                            suppressNextClickUntil = Date.now() + 350;
+                        }}
+                        touchStart = null;
+                        touchMoved = false;
+                    }};
+
+                    targetDoc.addEventListener('pointerup', () => markTouchEnd(false), true);
+                    targetDoc.addEventListener('pointercancel', () => markTouchEnd(true), true);
+
+                    // 2. 若剛剛是滑動手勢，只攔截後續 click，避免後端真的加減分
+                    targetDoc.addEventListener('click', (e) => {{
+                        if (Date.now() > suppressNextClickUntil) return;
+                        const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+                        if (!isAdjustBtn(btn)) return;
+                        e.preventDefault();
+                        e.stopImmediatePropagation();
+                    }}, true);
+                }};
                     targetDoc.addEventListener('pointerdown', (e) => {{
                         if (e.isPrimary === false) return;
                         const btn = e.target && e.target.closest ? e.target.closest('button') : null;
