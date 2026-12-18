@@ -519,8 +519,8 @@ components.html(
 
                 const extractSeatFromCard = (card) => {{
                     if (!card) return '';
-                    const lines = (card.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
-                    return lines.find(l => /^\d{{2}}$/.test(l)) || '';
+                    const lines = (card.innerText || '').split('\\n').map(s => s.trim()).filter(Boolean);
+                    return lines.find(l => /^\\d{{2}}$/.test(l)) || '';
                 }};
 
                 const reconcilePendingSeatCards = () => {{
