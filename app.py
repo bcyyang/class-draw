@@ -570,8 +570,19 @@ components.html(
                 }};
 
                 const attachComboToDoc = (targetDoc) => {{
-                    if (!targetDoc || targetDoc.__seatingComboAttachedV2) return;
-                    targetDoc.__seatingComboAttachedV2 = true;
+                    if (!targetDoc || targetDoc.__seatingComboAttachedV3) return;
+                    targetDoc.__seatingComboAttachedV3 = true;
+
+                    const MOVE_THRESHOLD = 12;
+                    const activeTouch = {{
+                        btn: null,
+                        info: null,
+                        startX: 0,
+                        startY: 0,
+                        moved: false,
+                        pointerId: null
+                    }};
+                    let suppressNextClick = false;
 
                     targetDoc.addEventListener('pointerdown', (e) => {{
                         if (e.isPrimary === false) return;
@@ -579,8 +590,58 @@ components.html(
                         if (!btn || btn.disabled) return;
                         const info = inspectSeatingBtn(btn);
                         if (info) {{
+                            activeTouch.btn = btn;
+                            activeTouch.info = info;
+                            activeTouch.startX = e.clientX;
+                            activeTouch.startY = e.clientY;
+                            activeTouch.moved = false;
+                            activeTouch.pointerId = e.pointerId;
+                            suppressNextClick = false;
+                        }}
+                    }}, true);
+
+                    targetDoc.addEventListener('pointermove', (e) => {{
+                        if (!activeTouch.btn || e.pointerId !== activeTouch.pointerId) return;
+                        const dx = Math.abs(e.clientX - activeTouch.startX);
+                        const dy = Math.abs(e.clientY - activeTouch.startY);
+                        if (dx > MOVE_THRESHOLD || dy > MOVE_THRESHOLD) {{
+                            activeTouch.moved = true;
+                        }}
+                    }}, true);
+
+                    targetDoc.addEventListener('pointerup', (e) => {{
+                        if (!activeTouch.btn || e.pointerId !== activeTouch.pointerId) return;
+                        const {{ btn, info, moved }} = activeTouch;
+                        activeTouch.btn = null;
+                        activeTouch.info = null;
+                        activeTouch.pointerId = null;
+
+                        if (moved) {{
+                            suppressNextClick = true;
+                            win.setTimeout(() => {{ suppressNextClick = false; }}, 400);
+                        }} else {{
                             applyOptimisticSeatUpdate(btn, info.step);
                             triggerLiveComboBubble(btn, info);
+                        }}
+                    }}, true);
+
+                    targetDoc.addEventListener('pointercancel', (e) => {{
+                        if (activeTouch.btn && e.pointerId === activeTouch.pointerId) {{
+                            activeTouch.btn = null;
+                            activeTouch.info = null;
+                            activeTouch.pointerId = null;
+                            suppressNextClick = true;
+                            win.setTimeout(() => {{ suppressNextClick = false; }}, 400);
+                        }}
+                    }}, true);
+
+                    targetDoc.addEventListener('click', (e) => {{
+                        if (!suppressNextClick) return;
+                        const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+                        if (btn && inspectSeatingBtn(btn)) {{
+                            e.preventDefault();
+                            e.stopPropagation();
+                            suppressNextClick = false;
                         }}
                     }}, true);
                 }};
