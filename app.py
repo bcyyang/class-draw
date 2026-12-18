@@ -515,21 +515,72 @@ components.html(
                     return null;
                 }};
 
+                const pendingSeatDeltas = new Map();
+
+                const extractSeatFromCard = (card) => {{
+                    if (!card) return '';
+                    const lines = (card.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
+                    return lines.find(l => /^\d{{2}}$/.test(l)) || '';
+                }};
+
+                const reconcilePendingSeatCards = () => {{
+                    try {{
+                        const now = Date.now();
+                        doc.querySelectorAll('.seat-card-box, .seat-card-empty').forEach((card) => {{
+                            const seat = extractSeatFromCard(card);
+                            if (!seat || !pendingSeatDeltas.has(seat)) return;
+                            const entry = pendingSeatDeltas.get(seat);
+                            if (now - entry.lastTs > 3500) {{
+                                pendingSeatDeltas.delete(seat);
+                                return;
+                            }}
+                            const spans = card.querySelectorAll('span');
+                            spans.forEach((sp) => {{
+                                const m = (sp.textContent || '').match(/今日\s*(\d+)\s*分/);
+                                if (!m) return;
+                                const domVal = parseInt(m[1], 10);
+                                if (domVal >= entry.targetVal) {{
+                                    // 後端已追上或超過前端預期分數，解除鎖定
+                                    pendingSeatDeltas.delete(seat);
+                                }} else {{
+                                    // 後端重繪仍停在舊分數，保持前端最新累計值，避免數字倒退重跳
+                                    sp.textContent = `今日 ${{entry.targetVal}} 分`;
+                                    sp.style.background = '#b45309';
+                                    card.classList.add('recent-hit');
+                                    if (entry.targetVal > 0) {{
+                                        card.classList.add('has-score');
+                                        card.classList.remove('seat-card-empty');
+                                        card.classList.add('seat-card-box');
+                                    }}
+                                }}
+                            }});
+                        }});
+                    }} catch (e) {{}}
+                }};
+
                 const applyOptimisticSeatUpdate = (btn, step) => {{
                     try {{
                         const card = findSeatCardForBtn(btn);
                         if (!card) return;
+                        const seat = extractSeatFromCard(card);
                         card.classList.add('recent-hit');
-                        // 立即更新卡片上的「今日 X 分」數字
+                        // 立即更新卡片上的「今日 X 分」數字，並鎖定目標值防止重繪時倒退
                         const spans = card.querySelectorAll('span');
                         let updated = false;
                         spans.forEach((sp) => {{
                             const m = (sp.textContent || '').match(/今日\s*(\d+)\s*分/);
                             if (m) {{
-                                const nextVal = Math.max(0, parseInt(m[1], 10) + step);
+                                const curVal = parseInt(m[1], 10);
+                                const baseVal = (seat && pendingSeatDeltas.has(seat))
+                                    ? Math.max(curVal, pendingSeatDeltas.get(seat).targetVal)
+                                    : curVal;
+                                const nextVal = Math.max(0, baseVal + step);
                                 sp.textContent = `今日 ${{nextVal}} 分`;
                                 sp.style.background = '#b45309';
                                 updated = true;
+                                if (seat) {{
+                                    pendingSeatDeltas.set(seat, {{ targetVal: nextVal, lastTs: Date.now() }});
+                                }}
                             }}
                         }});
                         if (updated && step > 0) {{
@@ -557,8 +608,6 @@ components.html(
                     const nameAnchorTop = rect.top - 78;
                     comboPill.style.top = (Math.max(54, nameAnchorTop)) + 'px';
 
-                    comboPill.classList.remove('visible');
-                    void comboPill.offsetWidth;
                     comboPill.classList.add('visible');
 
                     if (comboHideTimer) win.clearTimeout(comboHideTimer);
@@ -656,6 +705,7 @@ components.html(
                     doc.querySelectorAll('iframe').forEach((fr) => {{
                         try {{ attachComboToDoc(fr.contentDocument); }} catch (e) {{}}
                     }});
+                    reconcilePendingSeatCards();
                 }});
                 obs.observe(doc.body, {{ childList: true, subtree: true }});
             }}
