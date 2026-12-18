@@ -669,7 +669,8 @@ components.html(
                             suppressNextClick = true;
                             win.setTimeout(() => {{ suppressNextClick = false; }}, 400);
                         }} else {{
-                            applyOptimisticSeatUpdate(btn, info.step);
+                            const card = findSeatCardForBtn(btn);
+                            if (card) card.classList.add('recent-hit');
                             triggerLiveComboBubble(btn, info);
                         }}
                     }}, true);
@@ -705,7 +706,7 @@ components.html(
                     doc.querySelectorAll('iframe').forEach((fr) => {{
                         try {{ attachComboToDoc(fr.contentDocument); }} catch (e) {{}}
                     }});
-                    reconcilePendingSeatCards();
+
                 }});
                 obs.observe(doc.body, {{ childList: true, subtree: true }});
             }}
@@ -1731,7 +1732,7 @@ def render_spotlight_html(winners, rolling=False, total_pool=0, round_points=1, 
 nav_col1, nav_col2, nav_col3 = st.columns([8.2, 0.9, 0.9])
 with nav_col1:
     st.markdown(
-        '<div style="font-size:0.78rem; color:#64748b; padding-top:4px;">💡 同網址雙模式：預設為學生端；網址加 <code>?mode=admin</code> 即為老師端 · <span style="background:#dcfce7; color:#166534; font-weight:800; padding:1px 8px; border-radius:999px;">v8.0 學期累計總表版</span></div>',
+        '<div style="font-size:0.78rem; color:#64748b; padding-top:4px;">💡 同網址雙模式：預設為學生端；網址加 <code>?mode=admin</code> 即為老師端 · <span style="background:#dcfce7; color:#166534; font-weight:800; padding:1px 8px; border-radius:999px;">v9.0 學期累計總表版</span></div>',
         unsafe_allow_html=True,
     )
 with nav_col2:
