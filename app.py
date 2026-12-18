@@ -676,6 +676,164 @@ DEFAULT_ROSTERS_JSON = "default_rosters.json"
 DEFAULT_PIN = "1234"
 
 
+
+# ==========================================
+# 2B. Google Sheets 雲端持久化同步模組
+# ==========================================
+GSHEET_ID = "1FQo7vNfo2qmC2kTZpbF_xzCBBayudjqgq53elhc6uRI"
+GSHEET_CHUNK_SIZE = 40000
+GSHEET_SYNC_COOLDOWN_SEC = 15.0
+
+try:
+    import gspread
+    from google.oauth2.service_account import Credentials
+    _GSHEET_DEPS_OK = True
+except Exception:
+    gspread = None
+    Credentials = None
+    _GSHEET_DEPS_OK = False
+
+
+def _get_gsheet_client():
+    if not _GSHEET_DEPS_OK:
+        return None, "未安裝 gspread / google-auth"
+    try:
+        sa_info = None
+        if hasattr(st, "secrets") and "gcp_service_account" in st.secrets:
+            raw_sa = st.secrets["gcp_service_account"]
+            sa_info = dict(raw_sa) if not isinstance(raw_sa, dict) else dict(raw_sa)
+        if not sa_info:
+            return None, "尚未設定 st.secrets['gcp_service_account']"
+        scopes = [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/drive",
+        ]
+        creds = Credentials.from_service_account_info(sa_info, scopes=scopes)
+        client = gspread.authorize(creds)
+        return client, ""
+    except Exception as e:
+        return None, f"憑證初始化失敗：{e}"
+
+
+def _ensure_worksheet(spreadsheet, title: str, headers: list):
+    try:
+        ws = spreadsheet.worksheet(title)
+    except Exception:
+        ws = spreadsheet.add_worksheet(title=title, rows=200, cols=10)
+        ws.append_row(headers, value_input_option="RAW")
+    return ws
+
+
+def _chunk_json_rows(key_name: str, payload_obj, updated_at_str: str):
+    raw_json = json.dumps(payload_obj, ensure_ascii=False, separators=(",", ":"))
+    chunks = [raw_json[i:i + GSHEET_CHUNK_SIZE] for i in range(0, max(len(raw_json), 1), GSHEET_CHUNK_SIZE)]
+    rows = []
+    for idx, ch in enumerate(chunks):
+        rows.append([key_name, idx, len(chunks), ch, updated_at_str])
+    return rows
+
+
+def _reassemble_chunk_rows(rows: list, target_key: str):
+    grouped = []
+    for r in rows:
+        if len(r) >= 4 and str(r[0]).strip() == target_key:
+            try:
+                idx = int(r[1])
+                total = int(r[2])
+            except Exception:
+                idx, total = 0, 1
+            grouped.append((idx, total, str(r[3])))
+    if not grouped:
+        return None
+    grouped.sort(key=lambda x: x[0])
+    merged = "".join(item[2] for item in grouped)
+    return json.loads(merged)
+
+
+def save_state_to_gsheet(payload: dict, sync_rosters: bool = True):
+    sheet_id = GSHEET_ID
+    try:
+        if hasattr(st, "secrets") and "gsheet_id" in st.secrets and str(st.secrets["gsheet_id"]).strip():
+            sheet_id = str(st.secrets["gsheet_id"]).strip()
+    except Exception:
+        pass
+
+    client, err = _get_gsheet_client()
+    if client is None:
+        return False, err
+
+    try:
+        sh = client.open_by_key(sheet_id)
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        ws_live = _ensure_worksheet(sh, "live_state", ["key", "chunk_idx", "chunk_total", "json_chunk", "updated_at"])
+        live_payload = {k: payload.get(k) for k in (
+            "course_title", "round_id", "is_open", "candidates", "picked_history",
+            "scores", "round_points", "auto_award", "awarded_winners", "last_winners",
+            "student_share_url", "admin_pin", "active_slot",
+        )}
+        live_rows = _chunk_json_rows("state", live_payload, now_str)
+        ws_live.clear()
+        ws_live.update("A1", [["key", "chunk_idx", "chunk_total", "json_chunk", "updated_at"]] + live_rows, value_input_option="RAW")
+
+        if sync_rosters:
+            ws_rosters = _ensure_worksheet(sh, "rosters", ["key", "chunk_idx", "chunk_total", "json_chunk", "updated_at"])
+            rosters_rows = _chunk_json_rows("rosters", payload.get("rosters", {}), now_str)
+            ws_rosters.clear()
+            ws_rosters.update("A1", [["key", "chunk_idx", "chunk_total", "json_chunk", "updated_at"]] + rosters_rows, value_input_option="RAW")
+
+        return True, now_str
+    except Exception as e:
+        return False, f"寫入 Google Sheets 失敗：{e}"
+
+
+def load_state_from_gsheet():
+    sheet_id = GSHEET_ID
+    try:
+        if hasattr(st, "secrets") and "gsheet_id" in st.secrets and str(st.secrets["gsheet_id"]).strip():
+            sheet_id = str(st.secrets["gsheet_id"]).strip()
+    except Exception:
+        pass
+
+    client, err = _get_gsheet_client()
+    if client is None:
+        return None, err
+
+    try:
+        sh = client.open_by_key(sheet_id)
+        merged = {}
+        latest_ts = ""
+
+        try:
+            ws_live = sh.worksheet("live_state")
+            live_vals = ws_live.get_all_values()
+            if len(live_vals) > 1:
+                live_obj = _reassemble_chunk_rows(live_vals[1:], "state")
+                if isinstance(live_obj, dict):
+                    merged.update(live_obj)
+                for r in live_vals[1:]:
+                    if len(r) >= 5 and r[4]:
+                        latest_ts = str(r[4])
+        except Exception:
+            pass
+
+        try:
+            ws_rosters = sh.worksheet("rosters")
+            roster_vals = ws_rosters.get_all_values()
+            if len(roster_vals) > 1:
+                rosters_obj = _reassemble_chunk_rows(roster_vals[1:], "rosters")
+                if isinstance(rosters_obj, dict):
+                    merged["rosters"] = rosters_obj
+        except Exception:
+            pass
+
+        if not merged:
+            return None, "工作表尚無資料"
+        merged["_gsheet_last_sync"] = latest_ts or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        return merged, ""
+    except Exception as e:
+        return None, f"讀取 Google Sheets 失敗：{e}"
+
 def create_empty_rosters():
     return {
         "slot_1": {"custom_name": "", "date_columns": [], "students": {}},
@@ -837,21 +995,41 @@ def save_persisted_state(state_obj):
         state_obj["_last_disk_mtime"] = os.path.getmtime(DATA_FILE)
     except Exception:
         pass
+    ok_gs, info_gs = save_state_to_gsheet(payload, sync_rosters=True)
+    if ok_gs:
+        state_obj["_gsheet_last_sync"] = info_gs
+        state_obj["_gsheet_status"] = "ok"
+        state_obj["_gsheet_last_poll_ts"] = time.time()
+    else:
+        state_obj["_gsheet_status"] = info_gs
 
 
 def sync_state_from_disk_if_newer(state_obj):
-    if not os.path.exists(DATA_FILE):
-        return
-    try:
-        mtime = os.path.getmtime(DATA_FILE)
-        if mtime > state_obj.get("_last_disk_mtime", 0):
+    if os.path.exists(DATA_FILE):
+        try:
+            mtime = os.path.getmtime(DATA_FILE)
+            if mtime > state_obj.get("_last_disk_mtime", 0):
+                with state_obj["lock"]:
+                    loaded = load_persisted_state()
+                    for k, v in loaded.items():
+                        state_obj[k] = v
+                    state_obj["_last_disk_mtime"] = mtime
+        except Exception:
+            pass
+
+    now_ts = time.time()
+    if now_ts - float(state_obj.get("_gsheet_last_poll_ts", 0.0)) >= GSHEET_SYNC_COOLDOWN_SEC:
+        state_obj["_gsheet_last_poll_ts"] = now_ts
+        gs_data, gs_err = load_state_from_gsheet()
+        if isinstance(gs_data, dict):
             with state_obj["lock"]:
-                loaded = load_persisted_state()
-                for k, v in loaded.items():
-                    state_obj[k] = v
-                state_obj["_last_disk_mtime"] = mtime
-    except Exception:
-        pass
+                for k, v in gs_data.items():
+                    if k != "_gsheet_last_sync":
+                        state_obj[k] = v
+                state_obj["_gsheet_last_sync"] = gs_data.get("_gsheet_last_sync", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                state_obj["_gsheet_status"] = "ok"
+        elif gs_err:
+            state_obj["_gsheet_status"] = gs_err
 
 
 @st.cache_resource
@@ -1979,8 +2157,16 @@ if st.session_state.view_mode == "admin":
                 draft_scores = st.session_state.seating_draft_scores
 
             last_saved_str = st.session_state.get("seating_last_autosave_str", "")
+            gs_sync_str = state.get("_gsheet_last_sync", "")
+            gs_status = state.get("_gsheet_status", "")
+            if gs_sync_str:
+                gs_badge = f" · ☁️ Google Sheets 已同步（{gs_sync_str}）"
+            elif gs_status and gs_status != "ok":
+                gs_badge = f" · ⚠️ Sheets 未連線（{gs_status}）"
+            else:
+                gs_badge = " · ☁️ Google Sheets 待同步"
             status_suffix = f"（上次自動儲存：{last_saved_str}）" if last_saved_str else ""
-            st.caption(f"🔄 **自動儲存已啟用**：每 1 分鐘自動儲存並同步分數{status_suffix}")
+            st.caption(f"🔄 **自動儲存已啟用**：每 1 分鐘自動儲存並同步分數{status_suffix}{gs_badge}")
 
             toast_msg = st.session_state.pop("seating_toast_msg", None)
             if toast_msg:
