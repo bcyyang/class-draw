@@ -12,16 +12,6 @@ import streamlit as st
 import streamlit.components.v1 as components
 import qrcode
 
-# Google Sheets 雲端持久化（解法 B：選用套件，未設定 st.secrets 時自動降級為本機 JSON）
-try:
-    import gspread
-    from google.oauth2.service_account import Credentials
-    _GSHEET_AVAILABLE = True
-except Exception:
-    gspread = None
-    Credentials = None
-    _GSHEET_AVAILABLE = False
-
 # ==========================================
 # 0. 產生專屬手機桌面捷徑與分頁小圖示 (App Icon)
 # ==========================================
@@ -579,132 +569,20 @@ components.html(
                     }}, 1800);
                 }};
 
-const attachComboToDoc = (targetDoc) => {{
-                    if (!targetDoc || targetDoc.__seatingComboAttachedV4) return;
-                    targetDoc.__seatingComboAttachedV4 = true;
+                const attachComboToDoc = (targetDoc) => {{
+                    if (!targetDoc || targetDoc.__seatingComboAttachedV2) return;
+                    targetDoc.__seatingComboAttachedV2 = true;
 
-                    const SCROLL_THRESHOLD_PX = 10;
-                    let touchStart = null;
-                    let touchMoved = false;
-                    let suppressNextClickUntil = 0;
-
-                    const isAdjustBtn = (btn) => {{
-                        if (!btn || btn.disabled) return false;
-                        const txt = (btn.innerText || btn.textContent || '').trim();
-                        return txt.includes('➕') || txt.includes('➖');
-                    }};
-
-                    // 1. 滑動追蹤：只在手指按住時輕量記錄起點與位移，不阻擋原本的即時泡泡
                     targetDoc.addEventListener('pointerdown', (e) => {{
                         if (e.isPrimary === false) return;
                         const btn = e.target && e.target.closest ? e.target.closest('button') : null;
-                        if (!isAdjustBtn(btn)) return;
-
-                        if (e.pointerType === 'touch') {{
-                            touchStart = {{ x: e.clientX, y: e.clientY }};
-                            touchMoved = false;
-                        }}
-
+                        if (!btn || btn.disabled) return;
                         const info = inspectSeatingBtn(btn);
                         if (info) {{
                             applyOptimisticSeatUpdate(btn, info.step);
                             triggerLiveComboBubble(btn, info);
                         }}
                     }}, true);
-
-                    targetDoc.addEventListener('pointermove', (e) => {{
-                        if (!touchStart || e.pointerType !== 'touch') return;
-                        if (Math.hypot(e.clientX - touchStart.x, e.clientY - touchStart.y) > SCROLL_THRESHOLD_PX) {{
-                            touchMoved = true;
-                        }}
-                    }}, true);
-
-                    const markTouchEnd = (cancelled) => {{
-                        if (!touchStart) return;
-                        if (cancelled || touchMoved) {{
-                            suppressNextClickUntil = Date.now() + 350;
-                        }}
-                        touchStart = null;
-                        touchMoved = false;
-                    }};
-
-                    targetDoc.addEventListener('pointerup', () => markTouchEnd(false), true);
-                    targetDoc.addEventListener('pointercancel', () => markTouchEnd(true), true);
-
-                    // 2. 若剛剛是滑動手勢，只攔截後續 click，避免後端真的加減分
-                    targetDoc.addEventListener('click', (e) => {{
-                        if (Date.now() > suppressNextClickUntil) return;
-                        const btn = e.target && e.target.closest ? e.target.closest('button') : null;
-                        if (!isAdjustBtn(btn)) return;
-                        e.preventDefault();
-                        e.stopImmediatePropagation();
-                    }}, true);
-                }};
-                    targetDoc.addEventListener('pointerdown', (e) => {{
-                        if (e.isPrimary === false) return;
-                        const btn = e.target && e.target.closest ? e.target.closest('button') : null;
-                        if (!btn || btn.disabled || !isSeatingAdjustBtn(btn)) return;
-
-                        if (e.pointerType === 'touch') {{
-                            activeTouches.set(e.pointerId, {{
-                                startX: e.clientX,
-                                startY: e.clientY,
-                                btn: btn,
-                                scrolled: false,
-                            }});
-                            return;
-                        }}
-
-                        const info = inspectSeatingBtn(btn);
-                        if (info) {{
-                            applyOptimisticSeatUpdate(btn, info.step);
-                            triggerLiveComboBubble(btn, info);
-                        }}
-                    }}, true);
-
-                    targetDoc.addEventListener('pointermove', (e) => {{
-                        const rec = activeTouches.get(e.pointerId);
-                        if (!rec) return;
-                        const dist = Math.hypot(e.clientX - rec.startX, e.clientY - rec.startY);
-                        if (dist > SCROLL_THRESHOLD_PX) {{
-                            rec.scrolled = true;
-                        }}
-                    }}, true);
-
-                    const finishTouchPointer = (e, cancelled) => {{
-                        const rec = activeTouches.get(e.pointerId);
-                        if (!rec) return;
-                        activeTouches.delete(e.pointerId);
-
-                        const dist = Math.hypot(e.clientX - rec.startX, e.clientY - rec.startY);
-                        const wasScroll = cancelled || rec.scrolled || dist > SCROLL_THRESHOLD_PX;
-
-                        if (wasScroll) {{
-                            blockedButtons.add(rec.btn);
-                            win.setTimeout(() => blockedButtons.delete(rec.btn), 400);
-                            return;
-                        }}
-
-                        const info = inspectSeatingBtn(rec.btn);
-                        if (info) {{
-                            applyOptimisticSeatUpdate(rec.btn, info.step);
-                            triggerLiveComboBubble(rec.btn, info);
-                        }}
-                    }};
-
-                    targetDoc.addEventListener('pointerup', (e) => finishTouchPointer(e, false), true);
-                    targetDoc.addEventListener('pointercancel', (e) => finishTouchPointer(e, true), true);
-
-                    targetDoc.addEventListener('click', (e) => {{
-                        const btn = e.target && e.target.closest ? e.target.closest('button') : null;
-                        if (!btn || !isSeatingAdjustBtn(btn)) return;
-                        if (blockedButtons.has(btn)) {{
-                            blockedButtons.delete(btn);
-                            e.preventDefault();
-                            e.stopImmediatePropagation();
-                        }}
-                    }}, true);
-                }};
                 }};
 
                 attachComboToDoc(doc);
@@ -820,129 +698,6 @@ def load_default_rosters_from_github():
     return result
 
 
-
-# ==========================================
-# 2-1. Google Sheets 雲端持久化層（解法 B）
-# ==========================================
-GSHEET_CHUNK_SIZE = 40000  # 避開單一儲存格 50,000 字元上限
-
-
-def _get_gsheet_spreadsheet():
-    """從 st.secrets 讀取設定並回傳 gspread Spreadsheet 物件（無設定或失敗時回傳 None）"""
-    if not _GSHEET_AVAILABLE:
-        return None
-    try:
-        cfg = st.secrets.get("class_draw_gsheet", None)
-        sa_info = st.secrets.get("gcp_service_account", None)
-        if not cfg or not sa_info:
-            return None
-        spreadsheet_id = str(cfg.get("spreadsheet_id", "")).strip()
-        if not spreadsheet_id:
-            return None
-        scopes = [
-            "https://www.googleapis.com/auth/spreadsheets",
-            "https://www.googleapis.com/auth/drive",
-        ]
-        creds = Credentials.from_service_account_info(dict(sa_info), scopes=scopes)
-        client = gspread.authorize(creds)
-        return client.open_by_key(spreadsheet_id)
-    except Exception:
-        return None
-
-
-def _get_or_create_worksheet(sh, title: str, rows: int = 50, cols: int = 4):
-    try:
-        return sh.worksheet(title)
-    except Exception:
-        return sh.add_worksheet(title=title, rows=rows, cols=cols)
-
-
-def _write_chunked_json(ws, key_name: str, data_obj):
-    """將 JSON 物件切片寫入工作表（第一欄 key、第二欄 chunk_index、第三欄 content）"""
-    raw_str = json.dumps(data_obj, ensure_ascii=False)
-    chunks = [raw_str[i : i + GSHEET_CHUNK_SIZE] for i in range(0, len(raw_str), GSHEET_CHUNK_SIZE)] or ["{}"]
-    existing_rows = ws.get_all_values()
-    kept_rows = [r for r in existing_rows if not (len(r) >= 1 and r[0] == key_name)]
-    now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    new_rows = [[key_name, str(idx), ch, now_iso] for idx, ch in enumerate(chunks)]
-    ws.clear()
-    final_rows = kept_rows + new_rows
-    if final_rows:
-        ws.update(range_name=f"A1:D{len(final_rows)}", values=final_rows)
-
-
-def _read_chunked_json(ws, key_name: str):
-    """從工作表讀回並重組 JSON 物件"""
-    rows = ws.get_all_values()
-    parts = []
-    for r in rows:
-        if len(r) >= 3 and r[0] == key_name:
-            try:
-                idx = int(r[1])
-            except ValueError:
-                idx = 0
-            parts.append((idx, r[2]))
-    if not parts:
-        return None
-    parts.sort(key=lambda x: x[0])
-    joined = "".join(p[1] for p in parts)
-    return json.loads(joined)
-
-
-def load_state_from_gsheet():
-    """從 Google Sheets 載入雲端名單與今日狀態（成功回傳 dict，失敗或未設定回傳 None）"""
-    sh = _get_gsheet_spreadsheet()
-    if sh is None:
-        return None
-    try:
-        loaded = {}
-        try:
-            ws_live = sh.worksheet("live_state")
-            live_data = _read_chunked_json(ws_live, "live_state")
-            if isinstance(live_data, dict):
-                loaded.update(live_data)
-        except Exception:
-            pass
-        try:
-            ws_rosters = sh.worksheet("rosters")
-            rosters_data = _read_chunked_json(ws_rosters, "rosters")
-            if isinstance(rosters_data, dict):
-                loaded["rosters"] = rosters_data
-        except Exception:
-            pass
-        return loaded if loaded else None
-    except Exception:
-        return None
-
-
-def save_state_to_gsheet(payload: dict):
-    """將今日狀態與三班名單同步寫回 Google Sheets（失敗時靜默忽略，不影響課堂操作）"""
-    sh = _get_gsheet_spreadsheet()
-    if sh is None:
-        return False
-    try:
-        ws_live = _get_or_create_worksheet(sh, "live_state", rows=30, cols=4)
-        live_payload = {k: v for k, v in payload.items() if k != "rosters"}
-        _write_chunked_json(ws_live, "live_state", live_payload)
-
-        ws_rosters = _get_or_create_worksheet(sh, "rosters", rows=50, cols=4)
-        _write_chunked_json(ws_rosters, "rosters", payload.get("rosters", {}))
-        return True
-    except Exception:
-        return False
-
-
-def is_gsheet_configured() -> bool:
-    if not _GSHEET_AVAILABLE:
-        return False
-    try:
-        cfg = st.secrets.get("class_draw_gsheet", None)
-        sa_info = st.secrets.get("gcp_service_account", None)
-        return bool(cfg and sa_info and str(cfg.get("spreadsheet_id", "")).strip())
-    except Exception:
-        return False
-
-
 def load_persisted_state():
     default_data = {
         "course_title": "115學年度 課堂即時互動搶答",
@@ -968,11 +723,6 @@ def load_persisted_state():
                 default_data.update(loaded)
         except Exception:
             pass
-
-    # 若已設定 Google Sheets，優先以雲端資料覆蓋本機暫存，確保容器重啟後名單與分數不遺失
-    gsheet_loaded = load_state_from_gsheet()
-    if isinstance(gsheet_loaded, dict):
-        default_data.update(gsheet_loaded)
 
     if not isinstance(default_data.get("rosters"), dict):
         default_data["rosters"] = create_empty_rosters()
@@ -1024,8 +774,6 @@ def save_persisted_state(state_obj):
             json.dump(payload, f, ensure_ascii=False, indent=2)
         os.replace(tmp_file, DATA_FILE)
         state_obj["_last_disk_mtime"] = os.path.getmtime(DATA_FILE)
-        # 同步寫入 Google Sheets 持久化資料庫
-        save_state_to_gsheet(payload)
     except Exception:
         pass
 
@@ -1366,7 +1114,6 @@ def reset_entire_classroom():
     st.session_state.seating_undo_stack = []
     st.session_state.seating_draft_scores = {}
     st.session_state.seating_scores_dirty = False
-    st.session_state["clear_local_scores_backup"] = True
     st.session_state["new_class_toast"] = True
 
 
@@ -1569,13 +1316,8 @@ def adjust_seat_score(seat: str, delta: int, record_undo: bool = True):
     else:
         combo_delta = actual_delta
 
-    if actual_delta > 0:
-        st.session_state.seating_feedback_trigger = ("add", time.time())
-    elif actual_delta < 0:
-        st.session_state.seating_feedback_trigger = ("sub", time.time())
-    else:
+    if actual_delta == 0:
         st.session_state["seating_toast_msg"] = f"ℹ️ {display_who} 今日目前已是 0 分"
-        st.session_state.seating_feedback_trigger = ("sub", time.time())
 
 
 def play_seating_click_feedback(kind="add"):
@@ -1686,7 +1428,7 @@ def render_spotlight_html(winners, rolling=False, total_pool=0, round_points=1, 
 nav_col1, nav_col2, nav_col3 = st.columns([8.2, 0.9, 0.9])
 with nav_col1:
     st.markdown(
-        '<div style="font-size:0.78rem; color:#64748b; padding-top:4px;">💡 同網址雙模式：預設為學生端；網址加 <code>?mode=admin</code> 即為老師端 · <span style="background:#dcfce7; color:#166534; font-weight:800; padding:1px 8px; border-radius:999px;">v8.1 雲端持久化版 (GSheet+60s)</span></div>',
+        '<div style="font-size:0.78rem; color:#64748b; padding-top:4px;">💡 同網址雙模式：預設為學生端；網址加 <code>?mode=admin</code> 即為老師端 · <span style="background:#dcfce7; color:#166534; font-weight:800; padding:1px 8px; border-radius:999px;">v8.0 學期累計總表版</span></div>',
         unsafe_allow_html=True,
     )
 with nav_col2:
@@ -1960,10 +1702,6 @@ if st.session_state.view_mode == "admin":
     if seating_toast_msg:
         st.toast(seating_toast_msg)
 
-    seating_fb = st.session_state.pop("seating_feedback_trigger", None)
-    if seating_fb:
-        play_seating_click_feedback(seating_fb[0])
-
     # ========================================================
     # 分頁 B：🗺️ 全班座次表互動記分 + 學期累計總表結算
     # ========================================================
@@ -2181,23 +1919,7 @@ if st.session_state.view_mode == "admin":
 
             last_saved_str = st.session_state.get("seating_last_autosave_str", "")
             status_suffix = f"（上次自動儲存：{last_saved_str}）" if last_saved_str else ""
-            gs_badge = "☁️ **Google Sheets 雲端已連線**" if is_gsheet_configured() else "💾 **本機模式（未設 Secrets）**"
-            st.caption(f"{gs_badge} · 🔄 **自動儲存已啟用**：每 1 分鐘自動儲存並同步分數{status_suffix}")
-
-            # 瀏覽器 localStorage 雙重備份（防止 60 秒內重整或斷線導致分數遺失）
-            if st.session_state.pop("clear_local_scores_backup", False):
-                components.html(
-                    "<script>try { window.parent.localStorage.removeItem('class_draw_live_scores_backup_v5'); } catch (e) {}</script>",
-                    height=0,
-                    width=0,
-                )
-            else:
-                backup_json = json.dumps(draft_scores, ensure_ascii=False)
-                components.html(
-                    f"<script>try {{ window.parent.localStorage.setItem('class_draw_live_scores_backup_v5', JSON.stringify({backup_json})); }} catch (e) {{}}</script>",
-                    height=0,
-                    width=0,
-                )
+            st.caption(f"🔄 **自動儲存已啟用**：每 1 分鐘自動儲存並同步分數{status_suffix}")
 
             toast_msg = st.session_state.pop("seating_toast_msg", None)
             if toast_msg:
