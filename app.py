@@ -750,7 +750,10 @@ def _reassemble_chunk_rows(rows: list, target_key: str):
     return json.loads(merged)
 
 
-def save_state_to_gsheet(payload: dict, sync_rosters: bool = True):
+_GSHEET_WRITE_LOCK = threading.Lock()
+
+
+def save_state_to_gsheet(payload: dict, sync_rosters: bool = False):
     sheet_id = GSHEET_ID
     try:
         if hasattr(st, "secrets") and "gsheet_id" in st.secrets and str(st.secrets["gsheet_id"]).strip():
@@ -763,8 +766,9 @@ def save_state_to_gsheet(payload: dict, sync_rosters: bool = True):
         return False, err
 
     try:
-        sh = client.open_by_key(sheet_id)
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with _GSHEET_WRITE_LOCK:
+            sh = client.open_by_key(sheet_id)
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
         ws_live = _ensure_worksheet(sh, "live_state", ["key", "chunk_idx", "chunk_total", "json_chunk", "updated_at"])
         live_payload = {k: payload.get(k) for k in (
@@ -782,7 +786,7 @@ def save_state_to_gsheet(payload: dict, sync_rosters: bool = True):
             ws_rosters.clear()
             ws_rosters.update("A1", [["key", "chunk_idx", "chunk_total", "json_chunk", "updated_at"]] + rosters_rows, value_input_option="RAW")
 
-        return True, now_str
+            return True, now_str
     except Exception as e:
         return False, f"寫入 Google Sheets 失敗：{e}"
 
@@ -995,13 +999,19 @@ def save_persisted_state(state_obj):
         state_obj["_last_disk_mtime"] = os.path.getmtime(DATA_FILE)
     except Exception:
         pass
-    ok_gs, info_gs = save_state_to_gsheet(payload, sync_rosters=True)
-    if ok_gs:
-        state_obj["_gsheet_last_sync"] = info_gs
-        state_obj["_gsheet_status"] = "ok"
-        state_obj["_gsheet_last_poll_ts"] = time.time()
-    else:
-        state_obj["_gsheet_status"] = info_gs
+    sync_rosters_flag = bool(state_obj.pop("_sync_rosters_next", False))
+
+    def _bg_gsheet_sync(snap, do_rosters):
+        ok_gs, info_gs = save_state_to_gsheet(snap, sync_rosters=do_rosters)
+        if ok_gs:
+            state_obj["_gsheet_last_sync"] = info_gs
+            state_obj["_gsheet_status"] = "ok"
+            state_obj["_gsheet_last_poll_ts"] = time.time()
+        else:
+            state_obj["_gsheet_status"] = info_gs
+
+    payload_copy = json.loads(json.dumps(payload, ensure_ascii=False))
+    threading.Thread(target=_bg_gsheet_sync, args=(payload_copy, sync_rosters_flag), daemon=True).start()
 
 
 def sync_state_from_disk_if_newer(state_obj):
@@ -1160,6 +1170,7 @@ def settle_today_scores_to_roster(date_label: str, reset_today: bool = False):
         clean_date = datetime.now().strftime("%Y/%m/%d")
 
     with state["lock"]:
+        state["_sync_rosters_next"] = True
         cur_slot = state.get("active_slot", "slot_1")
         slot_obj = state["rosters"].get(cur_slot)
         if not slot_obj or not slot_obj.get("students"):
@@ -1341,6 +1352,7 @@ def close_new_class_confirm():
 def reset_entire_classroom():
     """開啟新課堂：重置今日搶答題次與今日暫存分數，保留三班名單與歷史累計總表"""
     with state["lock"]:
+        state["_sync_rosters_next"] = True
         state["round_id"] = 1
         state["is_open"] = True
         state["candidates"] = {}
@@ -1360,6 +1372,7 @@ def switch_active_class_slot(slot_key: str):
     if slot_key not in ("slot_1", "slot_2", "slot_3"):
         return
     with state["lock"]:
+        state["_sync_rosters_next"] = True
         state["active_slot"] = slot_key
         save_persisted_state(state)
     st.session_state.seating_undo_stack = []
@@ -1369,6 +1382,7 @@ def switch_active_class_slot(slot_key: str):
 def save_slot_custom_name(slot_key: str):
     val = st.session_state.get(f"custom_name_input_{slot_key}", "").strip()
     with state["lock"]:
+        state["_sync_rosters_next"] = True
         if slot_key in state["rosters"]:
             state["rosters"][slot_key]["custom_name"] = val
             save_persisted_state(state)
@@ -2023,6 +2037,7 @@ if st.session_state.view_mode == "admin":
                                             state["rosters"][s_key]["students"] = new_roster
                                             state["rosters"][s_key]["date_columns"] = imported_dates
                                             state["active_slot"] = s_key
+                                            state["_sync_rosters_next"] = True
                                             save_persisted_state(state)
                                         st.session_state.uploader_reset_ids[s_key] = st.session_state.uploader_reset_ids.get(s_key, 0) + 1
                                         extra_msg = f"（含 {len(imported_dates)} 次歷史日期成績）" if imported_dates else ""
@@ -2151,8 +2166,18 @@ if st.session_state.view_mode == "admin":
                 save_seating_draft_scores()
                 st.session_state["seating_last_autosave_str"] = datetime.now().strftime("%H:%M:%S")
             else:
-                # 若無未儲存變更，則同步最新共用狀態分數
-                sync_state_from_disk_if_newer(state)
+                # 若無未儲存變更，僅同步本地磁碟快取（避免每次 fragment 重繪卡住）
+                if os.path.exists(DATA_FILE):
+                    try:
+                        mtime = os.path.getmtime(DATA_FILE)
+                        if mtime > state.get("_last_disk_mtime", 0):
+                            with state["lock"]:
+                                loaded = load_persisted_state()
+                                for k, v in loaded.items():
+                                    state[k] = v
+                                state["_last_disk_mtime"] = mtime
+                    except Exception:
+                        pass
                 st.session_state.seating_draft_scores = {str(k): int(v) for k, v in state.get("scores", {}).items()}
                 draft_scores = st.session_state.seating_draft_scores
 
