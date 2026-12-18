@@ -536,7 +536,7 @@ components.html(
                             }}
                             const spans = card.querySelectorAll('span');
                             spans.forEach((sp) => {{
-                                const m = (sp.textContent || '').match(/今日\\s*(\\d+)\\s*分/);
+                                const m = (sp.textContent || '').match(/今日\s*(\d+)\s*分/);
                                 if (!m) return;
                                 const domVal = parseInt(m[1], 10);
                                 if (domVal >= entry.targetVal) {{
@@ -568,7 +568,7 @@ components.html(
                         const spans = card.querySelectorAll('span');
                         let updated = false;
                         spans.forEach((sp) => {{
-                            const m = (sp.textContent || '').match(/今日\\s*(\\d+)\\s*分/);
+                            const m = (sp.textContent || '').match(/今日\s*(\d+)\s*分/);
                             if (m) {{
                                 const curVal = parseInt(m[1], 10);
                                 const baseVal = (seat && pendingSeatDeltas.has(seat))
@@ -669,7 +669,8 @@ components.html(
                             suppressNextClick = true;
                             win.setTimeout(() => {{ suppressNextClick = false; }}, 400);
                         }} else {{
-                            applyOptimisticSeatUpdate(btn, info.step);
+                            const card = findSeatCardForBtn(btn);
+                            if (card) card.classList.add('recent-hit');
                             triggerLiveComboBubble(btn, info);
                         }}
                     }}, true);
@@ -705,9 +706,9 @@ components.html(
                     doc.querySelectorAll('iframe').forEach((fr) => {{
                         try {{ attachComboToDoc(fr.contentDocument); }} catch (e) {{}}
                     }});
-                    reconcilePendingSeatCards();
+
                 }});
-                obs.observe(doc.body, {{ childList: true, subtree: true, characterData: true }});
+                obs.observe(doc.body, {{ childList: true, subtree: true }});
             }}
         }} catch (e) {{}}
     }})();
@@ -1731,7 +1732,7 @@ def render_spotlight_html(winners, rolling=False, total_pool=0, round_points=1, 
 nav_col1, nav_col2, nav_col3 = st.columns([8.2, 0.9, 0.9])
 with nav_col1:
     st.markdown(
-        '<div style="font-size:0.78rem; color:#64748b; padding-top:4px;">💡 同網址雙模式：預設為學生端；網址加 <code>?mode=admin</code> 即為老師端 · <span style="background:#dcfce7; color:#166534; font-weight:800; padding:1px 8px; border-radius:999px;">v10.0 學期累計總表版</span></div>',
+        '<div style="font-size:0.78rem; color:#64748b; padding-top:4px;">💡 同網址雙模式：預設為學生端；網址加 <code>?mode=admin</code> 即為老師端 · <span style="background:#dcfce7; color:#166534; font-weight:800; padding:1px 8px; border-radius:999px;">v9.0 學期累計總表版</span></div>',
         unsafe_allow_html=True,
     )
 with nav_col2:
@@ -2020,31 +2021,6 @@ if st.session_state.view_mode == "admin":
         with st.container(border=True):
             # 展開區：管理三個班級的 CSV 名單 + 結算今日寫入總表 + 下載成績總表
             with st.expander("📂 管理三個班級的 CSV 名單、結算今日成績與下載總表", expanded=False):
-                info_c1, info_c2, info_c3 = st.columns([5.3, 2.4, 2.3])
-                with info_c1:
-                    st.caption("💡 支援兩種 CSV 匯入：① 學期初的「班級、座號、姓名」三欄名單；② 上週下載的「學期累計成績總表 (.csv)」，匯入後會自動還原過去所有日期欄位並繼續往右累加！")
-                with info_c2:
-                    if st.button("🔄 載入 GitHub 預設名單", use_container_width=True, key="reload_github_default_rosters_btn"):
-                        gh_rosters = load_default_rosters_from_github()
-                        if gh_rosters:
-                            with state["lock"]:
-                                for sk_g, val_g in gh_rosters.items():
-                                    state["rosters"][sk_g] = val_g
-                                save_persisted_state(state)
-                            st.toast(f"✅ 已從 GitHub 重新載入 {len(gh_rosters)} 個班級的預設名單！")
-                            st.rerun()
-                        else:
-                            st.warning("未在倉庫中找到 default_rosters 資料夾或預設 CSV 檔案。")
-                with info_c3:
-                    st.download_button(
-                        label="📄 下載空白名單範本",
-                        data=generate_sample_roster_csv(),
-                        file_name="班級座次表範本.csv",
-                        mime="text/csv",
-                        use_container_width=True,
-                        key="download_sample_roster_btn",
-                    )
-
                 slot_cols = st.columns(3, gap="medium")
                 for idx, s_key in enumerate(["slot_1", "slot_2", "slot_3"]):
                     with slot_cols[idx]:
