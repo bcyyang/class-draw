@@ -579,20 +579,85 @@ components.html(
                     }}, 1800);
                 }};
 
-                const attachComboToDoc = (targetDoc) => {{
-                    if (!targetDoc || targetDoc.__seatingComboAttachedV2) return;
-                    targetDoc.__seatingComboAttachedV2 = true;
+              const attachComboToDoc = (targetDoc) => {{
+                    if (!targetDoc || targetDoc.__seatingComboAttachedV3) return;
+                    targetDoc.__seatingComboAttachedV3 = true;
+
+                    const SCROLL_THRESHOLD_PX = 10;
+                    const activeTouches = new Map();
+                    const blockedButtons = new WeakSet();
+
+                    const isSeatingAdjustBtn = (btn) => {{
+                        if (!btn) return false;
+                        const txt = (btn.innerText || btn.textContent || '').trim();
+                        return txt.includes('➕') || txt.includes('➖');
+                    }};
 
                     targetDoc.addEventListener('pointerdown', (e) => {{
                         if (e.isPrimary === false) return;
                         const btn = e.target && e.target.closest ? e.target.closest('button') : null;
-                        if (!btn || btn.disabled) return;
+                        if (!btn || btn.disabled || !isSeatingAdjustBtn(btn)) return;
+
+                        if (e.pointerType === 'touch') {{
+                            activeTouches.set(e.pointerId, {{
+                                startX: e.clientX,
+                                startY: e.clientY,
+                                btn: btn,
+                                scrolled: false,
+                            }});
+                            return;
+                        }}
+
                         const info = inspectSeatingBtn(btn);
                         if (info) {{
                             applyOptimisticSeatUpdate(btn, info.step);
                             triggerLiveComboBubble(btn, info);
                         }}
                     }}, true);
+
+                    targetDoc.addEventListener('pointermove', (e) => {{
+                        const rec = activeTouches.get(e.pointerId);
+                        if (!rec) return;
+                        const dist = Math.hypot(e.clientX - rec.startX, e.clientY - rec.startY);
+                        if (dist > SCROLL_THRESHOLD_PX) {{
+                            rec.scrolled = true;
+                        }}
+                    }}, true);
+
+                    const finishTouchPointer = (e, cancelled) => {{
+                        const rec = activeTouches.get(e.pointerId);
+                        if (!rec) return;
+                        activeTouches.delete(e.pointerId);
+
+                        const dist = Math.hypot(e.clientX - rec.startX, e.clientY - rec.startY);
+                        const wasScroll = cancelled || rec.scrolled || dist > SCROLL_THRESHOLD_PX;
+
+                        if (wasScroll) {{
+                            blockedButtons.add(rec.btn);
+                            win.setTimeout(() => blockedButtons.delete(rec.btn), 400);
+                            return;
+                        }}
+
+                        const info = inspectSeatingBtn(rec.btn);
+                        if (info) {{
+                            applyOptimisticSeatUpdate(rec.btn, info.step);
+                            triggerLiveComboBubble(rec.btn, info);
+                        }}
+                    }};
+
+                    targetDoc.addEventListener('pointerup', (e) => finishTouchPointer(e, false), true);
+                    targetDoc.addEventListener('pointercancel', (e) => finishTouchPointer(e, true), true);
+
+                    targetDoc.addEventListener('click', (e) => {{
+                        const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+                        if (!btn || !isSeatingAdjustBtn(btn)) return;
+                        if (blockedButtons.has(btn)) {{
+                            blockedButtons.delete(btn);
+                            e.preventDefault();
+                            e.stopImmediatePropagation();
+                        }}
+                    }}, true);
+                }};
                 }};
 
                 attachComboToDoc(doc);
