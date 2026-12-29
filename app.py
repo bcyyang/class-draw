@@ -831,6 +831,7 @@ def save_state_to_gsheet(payload: dict, sync_rosters: bool = False):
             "course_title", "round_id", "is_open", "candidates", "picked_history",
             "scores", "round_points", "auto_award", "awarded_winners", "last_winners",
             "student_share_url", "admin_pin", "active_slot",
+            "attendance_open", "attendance_points", "attendance_records",
         )}
         live_rows = _chunk_json_rows("state", live_payload, now_str)
         ws_live.clear()
@@ -992,6 +993,9 @@ def load_persisted_state():
         "student_share_url": "https://class-draw-zxzusy7bhdm3mshdzj5yxf.streamlit.app/",
         "admin_pin": DEFAULT_PIN,
         "active_slot": "slot_1",
+        "attendance_open": False,
+        "attendance_points": 1,
+        "attendance_records": {},
         "rosters": create_empty_rosters(),
     }
     if os.path.exists(DATA_FILE):
@@ -1046,6 +1050,9 @@ def save_persisted_state(state_obj):
             "student_share_url": state_obj["student_share_url"],
             "admin_pin": state_obj.get("admin_pin", DEFAULT_PIN),
             "active_slot": state_obj.get("active_slot", "slot_1"),
+            "attendance_open": bool(state_obj.get("attendance_open", False)),
+            "attendance_points": int(state_obj.get("attendance_points", 1)),
+            "attendance_records": state_obj.get("attendance_records", {}),
             "rosters": state_obj.get("rosters", create_empty_rosters()),
         }
         tmp_file = DATA_FILE + ".tmp"
@@ -1337,6 +1344,8 @@ if "draw_count" not in st.session_state:
     st.session_state.draw_count = 1
 if "round_points_input" not in st.session_state:
     st.session_state.round_points_input = int(state.get("round_points", 1))
+if "attendance_points_input" not in st.session_state:
+    st.session_state.attendance_points_input = int(state.get("attendance_points", 1))
 if "auto_award_input" not in st.session_state:
     st.session_state.auto_award_input = bool(state.get("auto_award", True))
 if "scoreboard_sort" not in st.session_state:
@@ -1380,6 +1389,13 @@ if "settle_date_label" not in st.session_state:
 # ==========================================
 # 4. 核心抽籤、音效、CSV 匯出與座次加減分函式
 # ==========================================
+def sync_attendance_points_from_widget():
+    new_pts = int(st.session_state.attendance_points_input)
+    with state["lock"]:
+        state["attendance_points"] = new_pts
+        save_persisted_state(state)
+
+
 def sync_round_points_from_widget():
     new_pts = int(st.session_state.round_points_input)
     with state["lock"]:
@@ -1416,6 +1432,8 @@ def reset_entire_classroom():
         state["scores"] = {}
         state["last_winners"] = []
         state["awarded_winners"] = []
+        state["attendance_records"] = {}
+        state["attendance_open"] = False
         save_persisted_state(state)
     st.session_state.confirm_new_class = False
     st.session_state.seating_undo_stack = []
@@ -1974,6 +1992,73 @@ if st.session_state.view_mode == "admin":
                     on_click=switch_active_class_slot,
                     args=(s_key,),
                 )
+
+    # --- 📋 課堂點名與出席加分控制列 ---
+    with st.expander(
+        f"📋 課堂點名控制（{'🟢 點名開放中' if state.get('attendance_open', False) else '⏸️ 點名已關閉'} · 已簽到 {len(state.get('attendance_records', {}))} 人 · 出席加 {int(state.get('attendance_points', 1))} 分）",
+        expanded=bool(state.get("attendance_open", False)),
+    ):
+        att_c1, att_c2, att_c3, att_c4 = st.columns([2.4, 2.2, 2.6, 2.8])
+        with att_c1:
+            att_open_now = bool(state.get("attendance_open", False))
+            att_btn_label = "🟢 點名開放中（點擊關閉）" if att_open_now else "📋 開啟學生點名"
+            if st.button(
+                att_btn_label,
+                key="toggle_attendance_open_btn",
+                type="primary" if att_open_now else "secondary",
+                use_container_width=True,
+            ):
+                with state["lock"]:
+                    state["attendance_open"] = not att_open_now
+                    save_persisted_state(state)
+                st.toast("🟢 已開啟學生端點名功能！" if not att_open_now else "⏸️ 已關閉學生端點名功能。")
+                st.rerun()
+        with att_c2:
+            st.number_input(
+                "出席加分（分）",
+                min_value=0,
+                max_value=50,
+                step=1,
+                key="attendance_points_input",
+                on_change=sync_attendance_points_from_widget,
+                help="設定學生按「確認出席」後，自動合併加到今日總分的分數",
+            )
+        with att_c3:
+            att_recs = state.get("attendance_records", {})
+            st.markdown(
+                f'<div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:10px; padding:8px 12px; text-align:center; font-weight:800; color:#166534; margin-top:26px;">✅ 今日已簽到：{len(att_recs)} 人</div>',
+                unsafe_allow_html=True,
+            )
+        with att_c4:
+            st.markdown('<div style="height:26px;"></div>', unsafe_allow_html=True)
+            if st.button(
+                "🗑️ 清空今日簽到名單",
+                key="clear_attendance_records_btn",
+                use_container_width=True,
+                disabled=(len(state.get("attendance_records", {})) == 0),
+                help="僅清除簽到紀錄（不會自動扣回已合併的今日分數）",
+            ):
+                with state["lock"]:
+                    state["attendance_records"] = {}
+                    save_persisted_state(state)
+                st.toast("🗑️ 已清空今日簽到名單。")
+                st.rerun()
+
+        att_recs = state.get("attendance_records", {})
+        if att_recs:
+            cur_roster_att = get_active_roster(state)
+            sorted_att = sorted(
+                att_recs.items(),
+                key=lambda x: (int(x[0]) if str(x[0]).isdigit() else 9999, str(x[0])),
+            )
+            att_badges = "".join(
+                f'<span style="display:inline-block; background:#dcfce7; color:#166534; border:1px solid #86efac; border-radius:999px; padding:3px 10px; margin:2px 4px 2px 0; font-size:0.84rem; font-weight:800;">'
+                f'{seat} {cur_roster_att.get(seat, {}).get("name", "")} <span style="font-weight:500; opacity:0.85;">({info.get("time", "")} +{info.get("points", 0)}分)</span>'
+                f'</span>'
+                for seat, info in sorted_att
+                if isinstance(info, dict)
+            )
+            st.markdown(f'<div style="margin-top:6px; line-height:1.9;">{att_badges}</div>', unsafe_allow_html=True)
 
     # 開啟新課堂防誤按確認橫幅
     if st.session_state.confirm_new_class:
@@ -3014,6 +3099,80 @@ else:
                             st.session_state.student_pending_confirm_seat = ""
                             st.session_state.student_saved_num = ""
                             st.rerun()
+                elif is_confirmed_for_seat and (state.get("attendance_open", False) or clean_seat in state.get("attendance_records", {})):
+                    att_recs_now = state.get("attendance_records", {})
+                    att_pts_now = int(state.get("attendance_points", 1))
+                    if clean_seat in att_recs_now:
+                        rec_info = att_recs_now.get(clean_seat, {})
+                        rec_time = rec_info.get("time", "") if isinstance(rec_info, dict) else ""
+                        rec_pts = int(rec_info.get("points", 0)) if isinstance(rec_info, dict) else 0
+                        pts_text = f"（已合併 +{rec_pts} 分至今日分數）" if rec_pts > 0 else ""
+                        st.success(f"✅ 你已完成今日點名簽到！{rec_time} {pts_text}")
+                    elif state.get("attendance_open", False):
+                        pts_hint = f"（確認後自動加 {att_pts_now} 分至今日上課分數）" if att_pts_now > 0 else ""
+                        st.markdown(
+                            f'<div style="background:#f0fdf4; border:2px solid #22c55e; border-radius:14px; padding:12px 14px; margin-bottom:10px; text-align:center;">'
+                            f'<div style="font-size:0.95rem; font-weight:900; color:#166534;">📋 今日課堂點名開放中</div>'
+                            f'<div style="font-size:0.82rem; color:#15803d; margin-top:2px;">請點擊下方按鈕完成簽到 {pts_hint}</div>'
+                            f'</div>',
+                            unsafe_allow_html=True,
+                        )
+                        if st.button("✅ 確認出席", type="primary", use_container_width=True, key="stu_confirm_attendance_btn"):
+                            with state["lock"]:
+                                att_map = state.setdefault("attendance_records", {})
+                                if clean_seat not in att_map:
+                                    now_time_str = now_tw().strftime("%H:%M:%S")
+                                    add_pts = int(state.get("attendance_points", 1))
+                                    att_map[clean_seat] = {
+                                        "time": now_time_str,
+                                        "points": add_pts,
+                                    }
+                                    if add_pts > 0:
+                                        state["scores"][clean_seat] = int(state["scores"].get(clean_seat, 0)) + add_pts
+                                    save_persisted_state(state)
+                            st.session_state.student_last_known_score = int(state["scores"].get(clean_seat, 0))
+                            st.toast("✅ 已確認出席！")
+                            st.rerun()
+                    if is_winner_now:
+                        winner_rank = last_winners_list.index(clean_seat) + 1
+                        pts_for_round = int(state.get("round_points", 1))
+                        stu_winner_name = roster.get(clean_seat, {}).get("name", "").strip()
+                        name_line = f" · {stu_winner_name}" if stu_winner_name else ""
+                        st.markdown(
+                            f'<div class="student-winner-banner">'
+                            f'<span class="student-winner-rank-badge">🏆 第 {winner_rank} 位中籤</span>'
+                            f'<div class="student-winner-seat-num">{clean_seat} 號{name_line}</div>'
+                            f'<div style="color:#0f172a; font-size:1.02rem; font-weight:900; margin-top:4px;">🎉 恭喜獲得本題發言機會，請準備回答！</div>'
+                            f'<div style="margin-top:8px;"><span style="background:rgba(15,23,42,0.12); color:#422006; font-size:0.82rem; font-weight:800; padding:3px 12px; border-radius:999px;">⭐ 本題配分：{pts_for_round} 分</span></div>'
+                            f'</div>',
+                            unsafe_allow_html=True,
+                        )
+                    elif already_in_pool:
+                        st.info(f"🙋 **{clean_seat} 號** 已在「第 {cur_round} 題」舉手名單中，請靜候老師抽籤！")
+                        if is_open:
+                            if st.button("↩️ 取消舉手（退出抽籤）", use_container_width=True, key="stu_cancel_raise_btn_att"):
+                                with state["lock"]:
+                                    if not state["is_open"]:
+                                        st.warning("老師已經截止本題報名，無法取消囉！")
+                                    else:
+                                        state["candidates"].pop(clean_seat, None)
+                                        save_persisted_state(state)
+                                st.rerun()
+                    elif not is_open:
+                        st.warning("⏸️ 本題目前暫停舉手報名，請等待老師開啟下一題。")
+                    else:
+                        if st.button("🙋‍♂️ 送出參加抽籤", type="primary", use_container_width=True, key="stu_raise_hand_btn_att"):
+                            if not clean_seat:
+                                st.error("請先輸入你的座號！")
+                            else:
+                                with state["lock"]:
+                                    if not state["is_open"]:
+                                        st.warning("老師剛剛已截止本題報名囉！")
+                                    else:
+                                        state["candidates"][clean_seat] = time.time()
+                                        save_persisted_state(state)
+                                st.session_state.submitted_round = cur_round
+                                st.rerun()
                 elif is_winner_now:
                     winner_rank = last_winners_list.index(clean_seat) + 1
                     pts_for_round = int(state.get("round_points", 1))
