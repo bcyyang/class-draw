@@ -1137,6 +1137,18 @@ def get_active_slot_obj(state_obj) -> dict:
     return rosters.get(active_key, {"custom_name": "", "date_columns": [], "students": {}})
 
 
+def lookup_seat_by_student_id(roster_dict: dict, raw_sid: str) -> str:
+    clean_sid = "".join(ch for ch in str(raw_sid or "").strip() if ch.isalnum()).upper()
+    if not clean_sid or not isinstance(roster_dict, dict):
+        return ""
+    for seat_k, stu_v in roster_dict.items():
+        if isinstance(stu_v, dict):
+            stored_sid = "".join(ch for ch in str(stu_v.get("student_id", "")).strip() if ch.isalnum()).upper()
+            if stored_sid and stored_sid == clean_sid:
+                return seat_k
+    return ""
+
+
 def get_active_roster(state_obj) -> dict:
     return get_active_slot_obj(state_obj).get("students", {})
 
@@ -1171,23 +1183,37 @@ def parse_roster_csv_bytes(file_bytes: bytes):
 
     header = [c.strip() for c in rows[0]]
     col_class, col_seat, col_name = 0, 1, 2
+    col_student_id = None
+    col_gender = None
     has_header = False
     for i, h in enumerate(header):
-        if "班" in h:
+        if "學號" in h:
+            col_student_id = i
+            has_header = True
+        elif "性別" in h or h == "性":
+            col_gender = i
+            has_header = True
+        elif "班" in h:
             col_class = i
             has_header = True
-        elif "座" in h or "號" in h:
+        elif "座" in h or ("號" in h and "學號" not in h):
             col_seat = i
             has_header = True
         elif "姓" in h or "名" in h:
             col_name = i
             has_header = True
 
+    fixed_cols = {col_class, col_seat, col_name}
+    if col_student_id is not None:
+        fixed_cols.add(col_student_id)
+    if col_gender is not None:
+        fixed_cols.add(col_gender)
+
     date_col_indices = []
     if has_header:
-        skip_keywords = ("班", "座", "號", "姓", "名", "總", "合計", "累計")
+        skip_keywords = ("班", "座", "號", "學號", "性別", "姓", "名", "總", "合計", "累計")
         for i, h in enumerate(header):
-            if i not in (col_class, col_seat, col_name) and h and not any(k in h for k in skip_keywords):
+            if i not in fixed_cols and h and not any(k in h for k in skip_keywords):
                 date_col_indices.append((i, h))
 
     imported_dates = [h for _, h in date_col_indices]
@@ -1202,7 +1228,9 @@ def parse_roster_csv_bytes(file_bytes: bytes):
             continue
         cls_val = r[col_class].strip()
         name_val = r[col_name].strip()
-        if not cls_val and not name_val:
+        sid_val = r[col_student_id].strip().upper() if (col_student_id is not None and col_student_id < len(r)) else ""
+        gender_val = r[col_gender].strip() if (col_gender is not None and col_gender < len(r)) else ""
+        if not cls_val and not name_val and not sid_val:
             continue
 
         records = {}
@@ -1217,6 +1245,8 @@ def parse_roster_csv_bytes(file_bytes: bytes):
         roster[seat_norm] = {
             "class_name": cls_val,
             "name": name_val,
+            "student_id": sid_val,
+            "gender": gender_val,
             "records": records,
             "semester_total": sem_total,
         }
@@ -1360,6 +1390,8 @@ if "confirm_new_class" not in st.session_state:
     st.session_state.confirm_new_class = False
 if "student_saved_num" not in st.session_state:
     st.session_state.student_saved_num = ""
+if "student_saved_sid" not in st.session_state:
+    st.session_state.student_saved_sid = ""
 if "student_confirmed_seat" not in st.session_state:
     st.session_state.student_confirmed_seat = ""
 if "student_pending_confirm_seat" not in st.session_state:
@@ -3046,17 +3078,26 @@ else:
                 )
 
             with st.container(border=True):
-                raw_seat = st.text_input(
-                    "請輸入你的座號（例如：05 或 12）",
-                    value=st.session_state.student_saved_num,
-                    placeholder="輸入座號後點擊確認",
-                    max_chars=6,
+                raw_sid = st.text_input(
+                    "請輸入你的學號",
+                    value=st.session_state.student_saved_sid,
+                    placeholder="請輸入完整學號（例如：U1150101）",
+                    max_chars=20,
                 )
-                clean_seat = normalize_seat_num(raw_seat)
+                clean_sid = "".join(ch for ch in str(raw_sid or "").strip() if ch.isalnum()).upper()
+                if clean_sid != st.session_state.student_saved_sid:
+                    st.session_state.student_saved_sid = clean_sid
+                    st.session_state.student_pending_confirm_seat = ""
+                    st.session_state.student_confirmed_seat = ""
+
+                matched_seat = lookup_seat_by_student_id(roster, clean_sid) if clean_sid else ""
+                clean_seat = matched_seat
                 if clean_seat != st.session_state.student_saved_num:
                     st.session_state.student_saved_num = clean_seat
-                    st.session_state.student_pending_confirm_seat = ""
                     st.session_state.student_last_known_score = int(state["scores"].get(clean_seat, 0)) if clean_seat else None
+
+                if clean_sid and not clean_seat:
+                    st.error(f"找不到學號「{clean_sid}」，請確認是否輸入正確，或聯繫老師檢查班級名單。")
 
                 already_in_pool = bool(clean_seat and clean_seat in state["candidates"])
                 last_winners_list = list(state.get("last_winners", []))
@@ -3098,6 +3139,8 @@ else:
                         if st.button("✏️ 重新輸入", use_container_width=True, key="stu_confirm_no_btn"):
                             st.session_state.student_pending_confirm_seat = ""
                             st.session_state.student_saved_num = ""
+                            st.session_state.student_saved_sid = ""
+                            st.session_state.student_confirmed_seat = ""
                             st.rerun()
                 elif is_confirmed_for_seat and (state.get("attendance_open", False) or clean_seat in state.get("attendance_records", {})):
                     att_recs_now = state.get("attendance_records", {})
